@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 struct SettingsView:View {
     @ObservedObject var model:AppModel
     let wizard:()->Void
@@ -78,6 +79,14 @@ struct SettingsView:View {
                     toggle("achievement_display","achievements",\.achievements)
                     toggle("achievement_animations","achievements",\.achievementAnimation)
                     toggle("congratulations","achievements",\.congratulations)
+                    if model.storyOffers>0{toggle("story_offer","achievements",\.stories)}
+                    if include("notification_enabled","notifications"){Toggle(L("notification_enabled"),isOn:Binding(get:{model.preferences.notificationEnabled},set:{enabled in model.update{$0.notificationEnabled=enabled};if enabled{Task{_ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])}}}))}
+                    if include("notification_threshold","notifications"){Stepper(L("notification_threshold")+": "+model.preferences.notificationThreshold.formatted(),value:binding(\.notificationThreshold),in:0...Int.max)}
+                    if include("frequency","notifications"){Stepper(L("frequency")+": "+model.preferences.notificationFrequencyDays.formatted(),value:binding(\.notificationFrequencyDays),in:1...365)}
+                    if include("preferred_time","notifications"){
+                        DatePicker(L("preferred_time"),selection:Binding(get:{Calendar.current.date(bySettingHour:model.preferences.notificationMinute/60,minute:model.preferences.notificationMinute%60,second:0,of:Date()) ?? Date()},set:{date in model.update{$0.notificationMinute=Calendar.current.component(.hour,from:date)*60+Calendar.current.component(.minute,from:date)}}),displayedComponents:.hourAndMinute)
+                    }
+                    if include("approximate","notifications"){Text(L("approximate")).font(.caption)}
                     if include("wizard","help_data"){Button(L("wizard"),action:wizard)}
                     if include("reset_gestures","help_data"){Button(L("reset_gestures")){model.update{$0.bindings=MediaRules.defaultBindings}}}
                     if include("reset_navigation","help_data"){Button(L("reset_navigation")){model.update{$0.sections=Preferences().sections;$0.bottomNavigation=true}}}

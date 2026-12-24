@@ -19,6 +19,7 @@ import java.util.UUID
 
 class AppController(application: Application) : AndroidViewModel(application) {
     val preferences=PreferenceStore(application)
+    val completion=CompletionTracker(application)
     val state=LibraryState(LibraryDatabase.get(application))
     val library=MediaStoreLibrary(application)
     var prefs by mutableStateOf(preferences.read()); private set
@@ -39,6 +40,10 @@ class AppController(application: Application) : AndroidViewModel(application) {
     var skippedIDs by mutableStateOf<List<String>>(emptyList()); private set
     var passSkipped by mutableStateOf(false); private set
     var busy by mutableStateOf(false); private set
+    var celebrate by mutableStateOf(false)
+    var story by mutableStateOf(false)
+    var stopStoryPrompt by mutableStateOf(false)
+    var storyOffers by mutableIntStateOf(completion.offers)
     private var scan:Job?=null
     private var observer:DbObserver?=null
     private var refreshDelay:Job?=null
@@ -61,11 +66,19 @@ class AppController(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { state.dao.observeLifetime().collect { lifetime=it } }
         viewModelScope.launch { state.dao.observeHistory().collect { history=it } }
     }
+    fun checkCompletion(credible:Boolean){
+        val progress=MediaRules.progress(media,pending.size,scanComplete,credible)
+        if(completion.check(prefs.source,progress,credible&&scanComplete)&&prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}
+    }
+    fun offerStory(){
+        story=true;celebrate=false
+    }
     fun settings(update:(Preferences)->Preferences) {
         try {
             val old=prefs
             val next=update(old); preferences.write(next); prefs=next
             if(old.audio!=next.audio) sessionAudio=next.audio
+            if(old.notificationEnabled!=next.notificationEnabled||old.notificationThreshold!=next.notificationThreshold||old.notificationFrequencyDays!=next.notificationFrequencyDays||old.notificationMinute!=next.notificationMinute)ReminderSchedule.configure(getApplication(),next)
             if(old.source!=next.source || old.recursive!=next.recursive) refresh()
             viewModelScope.launch { updateBatches() }
         } catch (_:Exception){problem=R.string.error_settings}
@@ -142,6 +155,17 @@ class AppController(application: Application) : AndroidViewModel(application) {
                     queueIDs=queueIDs.filterNot{it==row.id}+row.id
                     passSkipped=false
                 }
+            }catch(_:Exception){problem=R.string.error_state}
+            finally{busy=false}
+        }
+    }
+    fun commitAnalysis(trash:Set<String>,keep:Set<String>){
+        viewModelScope.launch {
+            if(busy)return@launch
+            busy=true
+            try {
+                for(id in keep-trash) if(state.dao.asset(id)?.decision==Decision.UNSORTED.name)state.commit(id,Action.KEEP)
+                for(id in trash) if(state.dao.asset(id)?.decision==Decision.UNSORTED.name)state.commit(id,Action.TRASH)
             }catch(_:Exception){problem=R.string.error_state}
             finally{busy=false}
         }

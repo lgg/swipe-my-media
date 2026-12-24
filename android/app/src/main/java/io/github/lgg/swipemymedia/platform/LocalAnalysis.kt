@@ -1,0 +1,53 @@
+package io.github.lgg.swipemymedia.platform
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Size
+import io.github.lgg.swipemymedia.core.*
+import io.github.lgg.swipemymedia.data.AssetRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
+
+class LocalAnalysis(private val context:Context,private val library:MediaStoreLibrary){
+    private fun candidate(row:AssetRow,sync:Boolean)=Candidate(row.id,row.bytes,Kind.valueOf(row.kind),row.created,row.added,
+        if(sync)row.nativeFavorite else row.localFavorite,if(row.source.startsWith("DCIM/Camera/"))0 else 1)
+    suspend fun duplicates(rows:List<AssetRow>,sync:Boolean,progress:suspend(Int,Int)->Unit):List<DuplicateGroup> = withContext(Dispatchers.IO){
+        val candidates=rows.map{candidate(it,sync)}
+        val groups=AnalysisRules.duplicateCandidates(candidates)
+        val eligible=groups.flatten()
+        val known=rows.associateBy{it.id}
+        val hashes=HashMap<String,String>()
+        for((index,item)in eligible.withIndex()){
+            coroutineContext.ensureActive()
+            try{library.exactHash(known.getValue(item.id))?.let{hashes[item.id]=it}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}
+            progress(index+1,eligible.size)
+        }
+        AnalysisRules.exactGroups(eligible,hashes)
+    }
+    suspend fun series(rows:List<AssetRow>,sync:Boolean,progress:suspend(Int,Int)->Unit):List<List<Candidate>> = withContext(Dispatchers.IO){
+        val candidates=rows.map{candidate(it,sync)}.filter{it.created!=null&&(it.kind==Kind.PHOTO||it.kind==Kind.SCREENSHOT)}.sortedBy{it.created}
+        val eligible=candidates.filterIndexed{index,item->
+            val previous=candidates.getOrNull(index-1)?.created
+            val next=candidates.getOrNull(index+1)?.created
+            previous!=null&&requireNotNull(item.created)-previous<=15_000 || next!=null&&next-requireNotNull(item.created)<=15_000
+        }
+        val known=rows.associateBy{it.id};val hashes=HashMap<String,Long>()
+        for((index,item)in eligible.withIndex()){
+            coroutineContext.ensureActive()
+            try{
+                val thumb=context.contentResolver.loadThumbnail(Uri.parse(known.getValue(item.id).uri),Size(32,32),null)
+                val small=Bitmap.createScaledBitmap(thumb,8,8,true)
+                val luminance=IntArray(64){i->val p=small.getPixel(i%8,i/8);(android.graphics.Color.red(p)*299+android.graphics.Color.green(p)*587+android.graphics.Color.blue(p)*114)/1000}
+                val average=luminance.average()
+                var hash=0L;luminance.forEachIndexed{i,v->if(v>=average)hash=hash or (1L shl i)}
+                hashes[item.id]=hash
+                if(small!==thumb)small.recycle();thumb.recycle()
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}
+            progress(index+1,eligible.size)
+        }
+        AnalysisRules.series(eligible,hashes)
+    }
+}

@@ -2,6 +2,7 @@ import SwiftUI
 
 @main struct SwipeMyMediaApp: App {
     @StateObject private var model=AppModel()
+    init(){ReminderSchedule.register()}
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {

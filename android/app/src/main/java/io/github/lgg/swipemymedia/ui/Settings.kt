@@ -89,6 +89,18 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     toggle(R.string.achievement_display,R.string.achievements,p.achievements){a,b->a.copy(achievements=b)}
     toggle(R.string.achievement_animations,R.string.achievements,p.achievementAnimation){a,b->a.copy(achievementAnimation=b)}
     toggle(R.string.congratulations,R.string.achievements,p.congratulations){a,b->a.copy(congratulations=b)}
+    val notificationPermission=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()){}
+    add(R.string.notification_enabled,R.string.notifications){Toggle(R.string.notification_enabled,p.notificationEnabled){enabled->
+        c.settings{it.copy(notificationEnabled=enabled)}
+        if(enabled && android.os.Build.VERSION.SDK_INT>=33)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }}
+    add(R.string.notification_threshold,R.string.notifications){NumberField(R.string.notification_threshold,p.notificationThreshold){v->c.settings{it.copy(notificationThreshold=v)}}}
+    add(R.string.frequency,R.string.notifications){NumberField(R.string.frequency,p.notificationFrequencyDays){v->c.settings{it.copy(notificationFrequencyDays=v)}}}
+    add(R.string.preferred_time,R.string.notifications){OutlinedButton({
+        android.app.TimePickerDialog(context,{_,h,m->c.settings{it.copy(notificationMinute=h*60+m)}},p.notificationMinute/60,p.notificationMinute%60,true).show()
+    }){Text(stringResource(R.string.preferred_time)+" "+String.format(java.util.Locale.getDefault(),"%02d:%02d",p.notificationMinute/60,p.notificationMinute%60))}}
+    add(R.string.approximate,R.string.notifications){Text(stringResource(R.string.approximate),style=MaterialTheme.typography.bodySmall)}
+    if(c.storyOffers>0)toggle(R.string.story_offer,R.string.achievements,p.stories){a,b->a.copy(stories=b)}
     add(R.string.wizard,R.string.help_data){OutlinedButton(wizard){Text(stringResource(R.string.wizard))}}
     add(R.string.reset_gestures,R.string.help_data){OutlinedButton({c.settings{it.copy(bindings=MediaRules.defaultBindings)}}){Text(stringResource(R.string.reset_gestures))}}
     add(R.string.reset_navigation,R.string.help_data){OutlinedButton({c.settings{it.copy(bottomNavigation=true,sections=Preferences().sections)}}){Text(stringResource(R.string.reset_navigation))}}

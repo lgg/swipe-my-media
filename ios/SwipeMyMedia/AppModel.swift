@@ -9,6 +9,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     let photos=PhotoLibrary()
     let store:LibraryDatabase?
     let preferenceStore=PreferenceStore()
+    let completion=CompletionTracker()
     @Published var preferences:Preferences
     @Published var rows:[AssetRow]=[]
     @Published var pending:[AssetRow]=[]
@@ -26,6 +27,10 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     @Published var skipped:[String]=[]
     @Published var reviewPass=false
     @Published var busy=false
+    @Published var celebrate=false
+    @Published var showStory=false
+    @Published var stopStoryPrompt=false
+    @Published var storyOffers=CompletionTracker().offers
     @Published var sessionAudio=false
     @Published var batches:[[String]]=[]
     @Published var albums:[NativeAlbum]=[]
@@ -62,6 +67,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             try preferenceStore.write(next)
             if preferences.audio != next.audio { sessionAudio=next.audio }
             preferences=next;try updateBatches()
+            ReminderSchedule.configure(next)
         }catch{problem=L("error_settings")}
     }
     func requestAccess() {
@@ -84,9 +90,13 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             }
         }
     }
+    func checkCompletion(){
+        let progress=MediaRules.progress(eligible,globalPending:pending.count,scanComplete:scanComplete,adequateAccess:fullAccess)
+        if completion.check(progress,credible:scanComplete && fullAccess) && preferences.congratulations{celebrate=true;if preferences.stories{storyOffers=completion.recordOffer();if storyOffers==2{stopStoryPrompt=true}}}
+    }
     func reload(){
         guard let store else{return}
-        do{rows=try store.assets();pending=try store.pending();lifetime=try store.lifetime();history=try store.history();try updateBatches()}
+        do{rows=try store.assets();pending=try store.pending();lifetime=try store.lifetime();history=try store.history();try updateBatches();checkCompletion()}
         catch{problem=L("error_state")}
     }
     func refresh(){
@@ -190,6 +200,14 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     func createAlbum(_ title:String) async -> String?{
         do{let result=try await photos.createAlbum(title);albums=photos.albums();return result}
         catch{problem=L("error_native");return nil}
+    }
+    func commitAnalysis(trash:Set<String>,keep:Set<String>){
+        guard let store else{return}
+        do{
+            for id in keep.subtracting(trash) where rows.first(where:{$0.id==id})?.decision==Decision.unsorted.rawValue{try store.commit(id,action:.keep)}
+            for id in trash where rows.first(where:{$0.id==id})?.decision==Decision.unsorted.rawValue{try store.commit(id,action:.trash)}
+            reload()
+        }catch{problem=L("error_state")}
     }
     func cancelMark(_ row:AssetRow){do{try store?.cancelMark(row.id);reload()}catch{problem=L("error_state")}}
     func trash(_ items:[AssetRow]){

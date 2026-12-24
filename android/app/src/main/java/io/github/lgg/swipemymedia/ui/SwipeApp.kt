@@ -94,11 +94,15 @@ fun bytesText(value:Long?):String?=value?.let{
 }
 @Composable fun SwipeApp(c:AppController,access:Boolean,requestAccess:()->Unit,native:(PendingIntent)->Unit,chooseDirectory:()->Unit){
     var wizard by remember{mutableStateOf(false)}
+    var analysisMode by remember{mutableStateOf<Boolean?>(null)}
+    LaunchedEffect(c.rows,c.pending,c.scanComplete,c.prefs.includeVideos,c.prefs.includeScreenshots,c.prefs.includeRecordings){c.checkCompletion(access)}
     if(!c.prefs.onboarded || wizard){
         Wizard(c,requestAccess){c.settings{it.copy(onboarded=true)};wizard=false}
         return
     }
-    if(c.activeCatalog!=null){
+    if(analysisMode!=null){
+        AnalysisReview(c,analysisMode!!){analysisMode=null}
+    }else if(c.activeCatalog!=null){
         Viewer(c,native)
     }else{
         Scaffold(
@@ -121,7 +125,7 @@ fun bytesText(value:Long?):String?=value?.let{
         ){padding->
             Box(Modifier.fillMaxSize().padding(padding)){
                 when(c.section){
-                    Section.HOME->if(access)Home(c)else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.access));Button(requestAccess){Text(stringResource(R.string.grant_access))}}
+                    Section.HOME->if(access)Home(c){analysisMode=it}else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.access));Button(requestAccess){Text(stringResource(R.string.grant_access))}}
                     Section.DELETION_QUEUE->TrashQueue(c,native)
                     Section.STATISTICS->Statistics(c)
                     Section.SETTINGS->Settings(c,chooseDirectory,requestAccess,{wizard=true})
@@ -135,9 +139,12 @@ fun bytesText(value:Long?):String?=value?.let{
             }
         }
     }
+    if(c.celebrate)AlertDialog(onDismissRequest={c.celebrate=false},title={Text(stringResource(R.string.library_complete))},confirmButton={if(c.prefs.stories)TextButton({c.offerStory()}){Text(stringResource(R.string.share))}else TextButton({c.celebrate=false}){Text(stringResource(R.string.dismiss))}},dismissButton={TextButton({c.celebrate=false}){Text(stringResource(R.string.dismiss))}})
+    if(c.story)StoryDialog(c){c.story=false}
+    if(c.stopStoryPrompt&&!c.story&&!c.celebrate)AlertDialog(onDismissRequest={c.stopStoryPrompt=false},text={Text(stringResource(R.string.stop_story))},confirmButton={TextButton({c.settings{it.copy(stories=false)};c.stopStoryPrompt=false}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({c.stopStoryPrompt=false}){Text(stringResource(R.string.cancel))}})
     c.problem?.let{message->AlertDialog(onDismissRequest={c.problem=null},text={Text(stringResource(message))},confirmButton={TextButton({c.problem=null}){Text(stringResource(R.string.dismiss))}})}
 }
-@Composable fun Home(c:AppController){
+@Composable fun Home(c:AppController,analysis:(Boolean)->Unit){
     val overall=MediaRules.progress(c.media,c.pending.size,c.scanComplete,true)
     val ratio=if(overall.total==0)0f else overall.processed.toFloat()/overall.total
     val catalogs=c.catalogs.filter{!c.prefs.hideCompleted || !it.complete}
@@ -154,6 +161,10 @@ fun bytesText(value:Long?):String?=value?.let{
         if(c.syncing)Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text(stringResource(R.string.indexed_count,c.indexed))}
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedButton(onClick={c.start(Catalog("${c.prefs.source}:${c.scope.name}/shuffle","shuffle",c.scopedMedia),true)},modifier=Modifier.weight(1f)){AppIcon(Mark.SHUFFLE,stringResource(R.string.shuffle));Text(stringResource(R.string.shuffle),modifier=Modifier.padding(start=5.dp))}
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedButton(onClick={analysis(false)},modifier=Modifier.weight(1f)){AppIcon(Mark.SERIES,stringResource(R.string.series));Text(stringResource(R.string.series))}
+            OutlinedButton(onClick={analysis(true)},modifier=Modifier.weight(1f)){AppIcon(Mark.DUPLICATES,stringResource(R.string.duplicates));Text(stringResource(R.string.duplicates))}
         }
         LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(Scope.entries){scope->FilterChip(selected=c.scope==scope,onClick={
             val excluded=when(scope){Scope.ALL->false;Scope.SCREENSHOTS->!c.prefs.includeScreenshots;Scope.VIDEOS->!c.prefs.includeVideos;Scope.SCREEN_RECORDINGS->!c.prefs.includeRecordings||!c.prefs.includeVideos}

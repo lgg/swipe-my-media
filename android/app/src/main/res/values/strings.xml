@@ -180,4 +180,21 @@
     <string name="reset_item">Reset item</string>
     <string name="no_achievements">No achievements yet</string>
     <string name="search_albums">Search albums</string>
+    <string name="no_groups">No groups found</string>
+    <string name="select_extra">Select extra copies</string>
+    <string name="suggested_keep">Suggested retained copy</string>
+    <string name="mark_selected">Mark selected for deletion</string>
+    <string name="keep_both">Keep both</string>
+    <string name="select_rejected">Select proposed removals</string>
+    <string name="reminder_message">%1$d unsorted items in your media library</string>
+    <string name="story_amoled">My media library is finally organized!</string>
+    <string name="story_emerald">I finally brought order to my media library.</string>
+    <string name="story_white">My digital memories. Finally in order.</string>
+    <string name="story_photos">%1$d photos</string>
+    <string name="story_videos">%1$d videos</string>
+    <string name="story_preview">Story preview</string>
+    <string name="share">Share</string>
+    <string name="save">Save</string>
+    <string name="library_complete">Your media library is organized!</string>
+    <string name="stop_story">Stop offering story images after completion?</string>
 </resources>

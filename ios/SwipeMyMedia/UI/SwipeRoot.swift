@@ -21,6 +21,7 @@ struct SwipeRoot:View{
     @Environment(\.colorScheme) var colors
     @State private var wizard=false
     @State private var overflow=false
+    @State private var analysisMode:Bool?=nil
     var body:some View{
         ZStack{
             (colors == .dark ? Color.black:Color(rgb:0xFAFAFA)).ignoresSafeArea()
@@ -36,7 +37,7 @@ struct SwipeRoot:View{
                     }.padding(.horizontal,12)
                     Group{
                         switch model.section{
-                        case .home: HomeView(model:model)
+                        case .home: HomeView(model:model,analysis:{analysisMode=$0})
                         case .deletionQueue: TrashView(model:model)
                         case .statistics: Statistics(model:model)
                         case .settings: SettingsView(model:model,wizard:{wizard=true})
@@ -57,6 +58,16 @@ struct SwipeRoot:View{
                 }
             }
         }
+        .sheet(isPresented:Binding(get:{analysisMode != nil},set:{if !$0{analysisMode=nil}})){if let analysisMode{AnalysisView(model:model,duplicates:analysisMode)}}
+        .alert(L("library_complete"),isPresented:$model.celebrate){
+            if model.preferences.stories{Button(L("share")){model.showStory=true}}
+            Button(L("dismiss"),role:.cancel){}
+        }
+        .sheet(isPresented:$model.showStory){StoryView(model:model)}
+        .alert(L("stop_story"),isPresented:Binding(get:{model.stopStoryPrompt && !model.celebrate && !model.showStory},set:{if !$0{model.stopStoryPrompt=false}})){
+            Button(L("confirm")){model.update{$0.stories=false};model.stopStoryPrompt=false}
+            Button(L("cancel"),role:.cancel){model.stopStoryPrompt=false}
+        }
         .foregroundStyle(colors == .dark ? Color(rgb:0xE7E7E7):Color(rgb:0x18181B))
         .alert(L("app_name"),isPresented:Binding(get:{model.problem != nil},set:{if !$0{model.problem=nil}})){
             Button(L("dismiss"),role:.cancel){model.problem=nil}
@@ -65,6 +76,7 @@ struct SwipeRoot:View{
 }
 struct HomeView:View{
     @ObservedObject var model:AppModel
+    let analysis:(Bool)->Void
     @State private var scopePrompt:Scope?
     var overall:MediaRules.Progress{MediaRules.progress(model.eligible,globalPending:model.pending.count,scanComplete:model.scanComplete,adequateAccess:model.fullAccess)}
     var body:some View{
@@ -84,6 +96,10 @@ struct HomeView:View{
                 Button{
                     model.start(Catalog(id:"shuffle/"+model.scope.rawValue,titleKey:"shuffle",assets:model.scoped),shuffle:true)
                 }label:{HStack{AppIcon(mark:.shuffle,label:L("shuffle"));Text(L("shuffle"))}.frame(maxWidth:.infinity).padding(6)}.buttonStyle(.bordered)
+                HStack{
+                    Button{analysis(false)}label:{HStack{AppIcon(mark:.series,label:L("series"));Text(L("series"))}}.buttonStyle(.bordered)
+                    Button{analysis(true)}label:{HStack{AppIcon(mark:.duplicates,label:L("duplicates"));Text(L("duplicates"))}}.buttonStyle(.bordered)
+                }
                 ScrollView(.horizontal,showsIndicators:false){
                     HStack{ForEach(Scope.allCases,id:\.self){scope in
                         Button(scope.label){
