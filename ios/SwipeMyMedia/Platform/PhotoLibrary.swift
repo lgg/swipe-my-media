@@ -35,8 +35,10 @@ final class PhotoLibrary {
             let name=PHAssetResource.assetResources(for:item).first?.originalFilename ?? ""
             let created=item.creationDate.map { Int64($0.timeIntervalSince1970*1000) }
             let revised=item.modificationDate.map { Int64($0.timeIntervalSince1970*1000) }
+            var added:Int64?
+            if #available(iOS 26.0,*){let date:Date?=item.addedDate;added=date.map{Int64($0.timeIntervalSince1970*1000)}}
             batch.append(AssetRow(id:item.localIdentifier,name:name,kind:kind.rawValue,created:created,
-                                  added:nil,bytes:nil,revised:revised,nativeFavorite:item.isFavorite))
+                                  added:added,bytes:nil,revised:revised,nativeFavorite:item.isFavorite))
             if batch.count == 256 {
                 try onBatch(batch,offset+1,result.count)
                 batch.removeAll(keepingCapacity:true)
@@ -159,7 +161,7 @@ final class PhotoLibrary {
         var total:Int64=0
         for resource in resources{
             try Task.checkCancellation()
-            let size=try await exactDigest(resource:resource).bytes
+            let size=(try await exactDigest(resource:resource)).bytes
             let(sum,overflow)=total.addingReportingOverflow(size)
             guard !overflow else{throw PhotoLibraryError.operationFailed}
             total=sum

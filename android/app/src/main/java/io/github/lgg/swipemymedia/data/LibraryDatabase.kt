@@ -38,6 +38,7 @@ data class HistoryRow(
     val oldTrashPrior: String?,
     val catalog: String?,
     val oldSkipPosition: Long?,
+    val oldSkipReviewed: Boolean = false,
     val eventTime: Long = System.currentTimeMillis(),
     val undone: Boolean = false,
     val native: Boolean = false,
@@ -53,7 +54,9 @@ data class LifetimeRow(
     val albumAssigned: Boolean = false
 )
 @Entity(tableName = "queue", primaryKeys = ["catalog", "assetId"], indices = [Index(value=["catalog","position"])])
-data class QueueRow(val catalog: String, val assetId: String, val position: Long, val skipped: Boolean)
+data class QueueRow(val catalog: String, val assetId: String, val position: Long, val skipped: Boolean, val reviewed:Boolean=false)
+@Entity(tableName="queue_sessions")
+data class QueueSessionRow(@PrimaryKey val catalog:String,val reviewing:Boolean=false)
 @Entity(tableName = "batches", primaryKeys = ["namespace","assetId"], indices = [Index(value=["namespace","batch","slot"])])
 data class BatchRow(val namespace: String, val assetId: String, val batch: Int, val slot: Int)
 @Entity(tableName = "operations", indices=[Index("assetId"), Index("state")])
@@ -66,6 +69,8 @@ data class OperationRow(
     val state: String = "prepared",
     val created: Long = System.currentTimeMillis()
 )
+@Entity(tableName="analysis_cache")
+data class AnalysisCacheRow(@PrimaryKey val assetId:String,val revision:Long,val digest:String?=null,val verifiedBytes:Long?=null,val perceptual:Long?=null)
 @Entity(tableName = "albums")
 data class AlbumRow(@PrimaryKey val id: String, val pinned: Boolean = false, val used: Long = 0)
 @Entity(tableName = "accomplishments")
@@ -106,6 +111,9 @@ interface LibraryDao {
     @Query("DELETE FROM queue WHERE catalog = :catalog AND assetId = :id")
     suspend fun removeQueueEntry(catalog: String,id: String)
     @Upsert suspend fun upsertQueue(row: QueueRow)
+    @Query("SELECT * FROM queue_sessions WHERE catalog = :catalog") suspend fun session(catalog:String):QueueSessionRow?
+    @Upsert suspend fun upsertSession(row:QueueSessionRow)
+    @Query("UPDATE queue SET reviewed=0 WHERE catalog=:catalog") suspend fun resetReview(catalog:String)
     @Query("DELETE FROM queue WHERE catalog = :catalog")
     suspend fun clearQueue(catalog: String)
     @Query("SELECT * FROM batches WHERE namespace = :namespace ORDER BY batch,slot")
@@ -116,6 +124,8 @@ interface LibraryDao {
     suspend fun unfinishedOperations(): List<OperationRow>
     @Query("SELECT * FROM operations WHERE id = :id")
     suspend fun getOperation(id: String): OperationRow?
+    @Query("SELECT * FROM analysis_cache WHERE assetId=:id AND revision=:revision") suspend fun analysis(id:String,revision:Long):AnalysisCacheRow?
+    @Upsert suspend fun upsertAnalysis(row:AnalysisCacheRow)
     @Query("SELECT * FROM albums") fun observeAlbums(): Flow<List<AlbumRow>>
     @Query("SELECT * FROM albums WHERE id = :id") suspend fun album(id: String): AlbumRow?
     @Upsert suspend fun upsertAlbum(row: AlbumRow)
@@ -125,7 +135,7 @@ interface LibraryDao {
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun completeCatalog(row: CatalogCompletionRow)
 }
 @Database(entities=[AssetRow::class, HistoryRow::class, LifetimeRow::class, QueueRow::class, BatchRow::class,
-    OperationRow::class, AlbumRow::class, MilestoneRow::class, CatalogCompletionRow::class], version=1, exportSchema=true)
+    OperationRow::class, AlbumRow::class, MilestoneRow::class, CatalogCompletionRow::class,QueueSessionRow::class,AnalysisCacheRow::class], version=1, exportSchema=true)
 abstract class LibraryDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
     companion object {
@@ -157,19 +167,23 @@ class LibraryState(private val db: LibraryDatabase) {
         }
     }
     suspend fun commit(id: String, action: Action, catalog: String? = null, favoriteCounts: Boolean = false,
-                       nativeVerified: Boolean = false, newNativeFavorite: Boolean? = null, newSource: String? = null, nativeOperationId: String? = null) =
+                       nativeVerified: Boolean = false, newNativeFavorite: Boolean? = null, newSource: String? = null, nativeOperationId: String? = null, skippedInReview:Boolean=false) =
         db.withTransaction {
             val row = requireNotNull(dao.asset(id))
             require(row.present && !row.confirmedTrash)
             if (action == Action.NONE) return@withTransaction
             require(action != Action.ALBUM || (nativeVerified && newSource != null))
             require(newNativeFavorite == null || nativeVerified)
-            val nativeOp=if(nativeVerified)requireNotNull(dao.getOperation(requireNotNull(nativeOperationId))).also{require(it.assetId==id&&it.state=="prepared")}else null
+            val nativeOp=if(nativeVerified)requireNotNull(dao.getOperation(requireNotNull(nativeOperationId))).also{
+                require(it.assetId==id&&it.state=="prepared")
+                require((action==Action.ALBUM&&it.kind=="move"&&it.expected==newSource)||(action==Action.FAVORITE&&it.kind=="favorite"&&it.expected==newNativeFavorite.toString()))
+            }else null
             val rows = if (catalog != null) dao.queue(catalog) else emptyList()
-            val oldSkip = rows.firstOrNull { it.assetId == id && it.skipped }?.position
+            val oldSkipRow=rows.firstOrNull{it.assetId==id&&it.skipped}
+            val oldSkip=oldSkipRow?.position
             dao.history(HistoryRow(assetId=id, action=action.name, oldDecision=row.decision,
                 oldFavorite=row.localFavorite, oldNativeFavorite=row.nativeFavorite, oldSource=row.source,
-                oldTrashPrior=row.trashPrior, catalog=catalog, oldSkipPosition=oldSkip, native=nativeVerified, nativeOperationId=nativeOperationId))
+                oldTrashPrior=row.trashPrior, catalog=catalog, oldSkipPosition=oldSkip,oldSkipReviewed=oldSkipRow?.reviewed?:false, native=nativeVerified, nativeOperationId=nativeOperationId))
             val next = when (action) {
                 Action.KEEP -> row.copy(decision=Decision.KEPT.name, trashPrior=null)
                 Action.ALBUM -> row.copy(decision=Decision.ALBUM.name, source=requireNotNull(newSource), trashPrior=null)
@@ -180,7 +194,7 @@ class LibraryState(private val db: LibraryDatabase) {
                 Action.SKIP -> {
                     requireNotNull(catalog)
                     require(row.decision == Decision.UNSORTED.name)
-                    dao.upsertQueue(QueueRow(catalog,id,(rows.maxOfOrNull { it.position } ?: 0L)+1,true))
+                    dao.upsertQueue(QueueRow(catalog,id,(rows.maxOfOrNull { it.position } ?: 0L)+1,true,skippedInReview))
                     row
                 }
                 Action.NONE -> row
@@ -220,7 +234,7 @@ class LibraryState(private val db: LibraryDatabase) {
         if (history.action == Action.SKIP.name) {
             val catalog = requireNotNull(history.catalog)
             dao.removeQueueEntry(catalog,current.id)
-            history.oldSkipPosition?.let { dao.upsertQueue(QueueRow(catalog,current.id,it,true)) }
+            history.oldSkipPosition?.let { dao.upsertQueue(QueueRow(catalog,current.id,it,true,history.oldSkipReviewed)) }
         } else {
             dao.upsertAsset(current.copy(decision=history.oldDecision, localFavorite=history.oldFavorite,
                 trashPrior=history.oldTrashPrior))

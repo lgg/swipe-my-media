@@ -35,4 +35,13 @@ final class LibraryDatabaseTests:XCTestCase {
         XCTAssertEqual(try store.assets().first?.decision,Decision.unsorted.rawValue)
         XCTAssertTrue(try store.history().isEmpty)
     }
+    func testNativeFavoriteRequiresMatchingJournal() throws {
+        let store=try LibraryDatabase(path:":memory:")
+        try store.reconcile([sample()])
+        XCTAssertThrowsError(try store.commit("asset-1",action:.favorite,nativeVerified:true,newNativeFavorite:true,nativeOperationID:"missing"))
+        try store.prepare(OperationRow(id:"favorite",assetId:"asset-1",kind:"favorite",expected:"true",prior:"false",created:1))
+        try store.commit("asset-1",action:.favorite,nativeVerified:true,newNativeFavorite:true,nativeOperationID:"favorite")
+        XCTAssertEqual(try store.history().first?.nativeOperationID,"favorite")
+        XCTAssertTrue(try XCTUnwrap(store.assets().first).nativeFavorite)
+    }
 }

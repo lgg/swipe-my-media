@@ -28,7 +28,7 @@ class MediaStoreLibrary(private val context: Context) {
     suspend fun enumerate(source: Source, onBatch: suspend (List<AssetRow>, Int) -> Unit): Int = withContext(Dispatchers.IO) {
         var processed=0
         val projection = arrayOf(MC._ID, MC.RELATIVE_PATH, MC.DISPLAY_NAME, MC.MIME_TYPE, MC.DATE_TAKEN, MC.DATE_ADDED,
-            MC.SIZE, MC.DATE_MODIFIED, MC.IS_FAVORITE, MediaStore.Files.FileColumns.MEDIA_TYPE)
+            MC.SIZE, MC.GENERATION_MODIFIED, MC.IS_FAVORITE, MediaStore.Files.FileColumns.MEDIA_TYPE)
         for (volume in MediaStore.getExternalVolumeNames(context).filter { source.volume==null||it==source.volume }.sorted()) {
             val uri = MediaStore.Files.getContentUri(volume)
             // Escape the LIKE wildcard metacharacters, including a literal backslash.
@@ -57,7 +57,7 @@ class MediaStoreLibrary(private val context: Context) {
                         else -> Kind.PHOTO
                     }
                     val itemUri=ContentUris.withAppendedId(if(video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume),id)
-                    batch.add(AssetRow("$volume:$id",itemUri.toString(),path,name,it.getString(3) ?: "",
+                    batch.add(AssetRow("$volume:$id:${number(5) ?: 0}",itemUri.toString(),path,name,it.getString(3) ?: "",
                         kind.name,number(4)?.takeIf{ n->n>0 },number(5)?.takeIf{ n->n>0 },number(6)?.takeIf{ n->n>=0 },
                         number(7),nativeFavorite=(number(8)==1L)))
                     processed++
@@ -96,6 +96,17 @@ class MediaStoreLibrary(private val context: Context) {
     fun requestWrite(row: AssetRow): PendingIntent =
         MediaStore.createWriteRequest(resolver,listOf(Uri.parse(row.uri)))
 
+    data class Observation(val exists:Boolean,val trashed:Boolean,val path:String?)
+    suspend fun observeAsset(row:AssetRow):Observation = withContext(Dispatchers.IO){
+        val params=android.os.Bundle().apply{putInt(MediaStore.QUERY_ARG_MATCH_TRASHED,MediaStore.MATCH_INCLUDE);putInt(MediaStore.QUERY_ARG_MATCH_PENDING,MediaStore.MATCH_INCLUDE)}
+        val cursor=resolver.query(Uri.parse(row.uri),arrayOf(MC.IS_TRASHED,MC.RELATIVE_PATH,MC.DATE_ADDED),params,null)?:error("Media index unavailable")
+        cursor.use {
+            if(!it.moveToFirst())Observation(false,false,null)
+            else if(row.added!=null&&!it.isNull(2)&&row.added!=it.getLong(2))Observation(false,false,null)
+            else Observation(true,it.getInt(0)==1,it.getString(1))
+        }
+    }
+
     suspend fun verifyTrash(row: AssetRow): Boolean = withContext(Dispatchers.IO) {
         val params=android.os.Bundle().apply {
             putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
@@ -121,18 +132,20 @@ class MediaStoreLibrary(private val context: Context) {
         } ?: false
     }
 
-    suspend fun exactHash(row: AssetRow): String? = withContext(Dispatchers.IO) {
+    data class Digest(val sha256:String,val bytes:Long)
+    suspend fun exactHash(row: AssetRow): Digest? = withContext(Dispatchers.IO) {
         val digest=java.security.MessageDigest.getInstance("SHA-256")
         val stream=resolver.openInputStream(Uri.parse(row.uri)) ?: return@withContext null
+        var total=0L
         stream.use {
             val buffer=ByteArray(128*1024)
             while(true) {
                 coroutineContext.ensureActive()
                 val count=it.read(buffer)
                 if(count<0) break
-                if(count>0) digest.update(buffer,0,count)
+                if(count>0){digest.update(buffer,0,count);total+=count}
             }
         }
-        digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        Digest(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) },total)
     }
 }

@@ -56,4 +56,20 @@ class MediaRulesTest {
         assertFalse(MediaRules.thresholdAlert(101,100,true,true,true,"today","today"))
         assertFalse(MediaRules.thresholdAlert(101,100,false,true,true,"today","yesterday"))
     }
+    @Test fun largeLibraryOrderingPreservesEveryID() {
+        val records=(0 until 100_000).map{Media(it.toString(),(100_000-it).toLong(),if(it%100==0)null else it.toLong(),Kind.PHOTO)}
+        val sorted=MediaRules.ordered(records,Order.SMALLEST)
+        assertEquals(100_000,sorted.size)
+        assertEquals(100_000,sorted.map{it.id}.toSet().size)
+        assertTrue(sorted.takeLast(1_000).all{it.bytes==null})
+    }
+    @Test fun exactHashesAndPerceptualGroupsRemainSeparate(){
+        val a=Candidate("a",10,Kind.PHOTO,1000,1,false)
+        val b=Candidate("b",10,Kind.PHOTO,1100,2,true)
+        val c=Candidate("c",10,Kind.PHOTO,1200,3,false)
+        val groups=AnalysisRules.exactGroups(listOf(a,b,c),mapOf("a" to "same","b" to "same","c" to "different"))
+        assertEquals(listOf("a","b"),groups.single().items.map{it.id})
+        assertEquals("b",groups.single().suggested.id)
+        assertEquals(3,AnalysisRules.series(listOf(a,b,c),mapOf("a" to 0L,"b" to 1L,"c" to 3L)).single().size)
+    }
 }

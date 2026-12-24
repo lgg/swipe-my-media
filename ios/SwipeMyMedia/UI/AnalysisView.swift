@@ -60,7 +60,7 @@ struct AnalysisView:View {
             }
         }.padding()
         .task {
-            let analyzer=LocalAnalysis(library:model.photos)
+            let analyzer=LocalAnalysis(library:model.photos,database:model.store)
             let ids=Set(model.scoped.map(\.id))
             let rows=model.rows.filter{ids.contains($0.id)}
             if duplicates{exact=await analyzer.duplicates(rows){a,b in progress=a;total=b}}

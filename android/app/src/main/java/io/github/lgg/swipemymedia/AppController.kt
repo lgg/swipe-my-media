@@ -23,10 +23,13 @@ class AppController(application: Application) : AndroidViewModel(application) {
     val state=LibraryState(LibraryDatabase.get(application))
     val library=MediaStoreLibrary(application)
     var prefs by mutableStateOf(preferences.read()); private set
-    var scope by mutableStateOf(Scope.ALL)
+    var scope by mutableStateOf(Scope.ALL);private set
+    fun selectScope(next:Scope){scope=next;viewModelScope.launch{updateBatches()}}
     var section by mutableStateOf(Section.HOME)
     var syncing by mutableStateOf(false); private set
     var scanComplete by mutableStateOf(false); private set
+    var adequateAccess by mutableStateOf(false); private set
+    fun setAccess(full:Boolean){adequateAccess=full}
     var indexed by mutableIntStateOf(0); private set
     var problem by mutableStateOf<Int?>(null)
     var sessionAudio by mutableStateOf(prefs.audio)
@@ -39,6 +42,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
     var queueIDs by mutableStateOf<List<String>>(emptyList()); private set
     var skippedIDs by mutableStateOf<List<String>>(emptyList()); private set
     var passSkipped by mutableStateOf(false); private set
+    var reviewedSkipped by mutableStateOf<Set<String>>(emptySet());private set
     var busy by mutableStateOf(false); private set
     var reviewSorted by mutableStateOf<Catalog?>(null)
     var catalogCompletions by mutableStateOf<List<CatalogCompletionRow>>(emptyList());private set
@@ -60,7 +64,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
     val current get():AssetRow? {
         val known=rows.associateBy{it.id}
         return queueIDs.firstNotNullOfOrNull{ id ->
-            if(!passSkipped && id in skippedIDs) null else known[id]?.takeIf{it.present && it.decision==Decision.UNSORTED.name}
+            if((!passSkipped && id in skippedIDs)||(passSkipped&&id in reviewedSkipped)) null else known[id]?.takeIf{it.present && it.decision==Decision.UNSORTED.name}
         }
     }
     private fun namespace()="${prefs.sourceVolume}:${prefs.source}:${prefs.recursive}:${scope.name}:${prefs.batchSize}"
@@ -73,8 +77,8 @@ class AppController(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { state.dao.observeAlbums().collect{albumPrefs=it} }
     }
     fun checkCompletion(credible:Boolean){
-        val progress=MediaRules.progress(media,pending.size,scanComplete,credible)
-        if(completion.check(prefs.sourceVolume+":"+prefs.source,progress,credible&&scanComplete)&&prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}
+        val progress=MediaRules.progress(media,pending.size,scanComplete,credible&&adequateAccess)
+        if(completion.check(prefs.sourceVolume+":"+prefs.source,progress,credible&&adequateAccess&&scanComplete)&&prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}
     }
     fun offerStory(){
         story=true;celebrate=false
@@ -85,7 +89,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
             val next=update(old); preferences.write(next); prefs=next
             if(old.audio!=next.audio) sessionAudio=next.audio
             if(old.notificationEnabled!=next.notificationEnabled||old.notificationThreshold!=next.notificationThreshold||old.notificationFrequencyDays!=next.notificationFrequencyDays||old.notificationMinute!=next.notificationMinute)ReminderSchedule.configure(getApplication(),next)
-            if(old.source!=next.source || old.sourceVolume!=next.sourceVolume || old.recursive!=next.recursive) refresh()
+            if(old.source!=next.source || old.sourceVolume!=next.sourceVolume || old.recursive!=next.recursive){scan?.cancel();scan=null;refresh()}
             viewModelScope.launch { updateBatches() }
         } catch (_:Exception){problem=R.string.error_settings}
     }
@@ -94,14 +98,26 @@ class AppController(application: Application) : AndroidViewModel(application) {
         scan=viewModelScope.launch {
             syncing=true;scanComplete=false;indexed=0
             try {
-                val previous=state.dao.presentAssets().filter{currentSource.contains(it.source)}.mapTo(HashSet()){it.id}
+                val source=currentSource
+                val previous=state.dao.presentAssets().filter{source.contains(it)}.associateBy{it.id}
                 val seen=HashSet<String>()
-                library.enumerate(currentSource){batch,count->
+                library.enumerate(source){batch,count->
                     state.reconcile(batch)
                     seen.addAll(batch.map{it.id})
                     withContext(Dispatchers.Main){indexed=count}
                 }
-                (previous-seen).chunked(500).forEach{state.dao.markUnavailable(it)}
+                for(id in previous.keys-seen){
+                    val old=previous.getValue(id)
+                    if(adequateAccess){
+                        val observed=library.observeAsset(old)
+                        when{
+                            observed.trashed -> state.dao.upsertAsset(old.copy(present=false,decision=Decision.UNSORTED.name,trashPrior=null,confirmedTrash=true))
+                            !observed.exists -> state.dao.upsertAsset(old.copy(present=false,decision=Decision.UNSORTED.name,trashPrior=null))
+                            observed.path!=null -> state.dao.upsertAsset(old.copy(source=observed.path,present=true))
+                            else -> state.dao.markUnavailable(listOf(id))
+                        }
+                    }else state.dao.markUnavailable(listOf(id))
+                }
                 scanComplete=true
             } catch(_:SecurityException){problem=R.string.error_access}
               catch(e:CancellationException){throw e}
@@ -126,7 +142,10 @@ class AppController(application: Application) : AndroidViewModel(application) {
         val previous=state.dao.batches(namespace).groupBy{it.batch}.toSortedMap().values.map{batch->batch.sortedBy{it.slot}.map{it.assetId}}
         val next=MediaRules.extendBatches(previous,MediaRules.ordered(scopedMedia,Order.OLDEST).map{it.id},prefs.batchSize)
         val inserts=next.flatMapIndexed{batch,ids->ids.mapIndexed{slot,id->BatchRow(namespace,id,batch,slot)}}
-        state.dao.upsertBatches(inserts);batches=next
+        val known=previous.flatten().toHashSet()
+        val additions=inserts.filter{it.assetId !in known}
+        if(additions.isNotEmpty())state.dao.upsertBatches(additions)
+        batches=next
     }
     fun start(catalog:Catalog,shuffle:Boolean=false) {
         viewModelScope.launch {
@@ -142,12 +161,25 @@ class AppController(application: Application) : AndroidViewModel(application) {
                 val skip=if(!remaining && frozen)emptyList()else stored.filter{it.skipped}.map{it.assetId}
                 snapshot.forEachIndexed{index,id->if(id !in skip)state.dao.upsertQueue(QueueRow(catalog.id,id,index.toLong(),false))}
                 queueIDs=MediaRules.queue(snapshot,skip,current)
-                skippedIDs=skip;passSkipped=false;activeCatalog=catalog
+                skippedIDs=skip;reviewedSkipped=stored.filter{it.reviewed}.mapTo(HashSet()){it.assetId}
+                passSkipped=remaining && state.dao.session(catalog.id)?.reviewing==true
+                if(!remaining)state.dao.upsertSession(QueueSessionRow(catalog.id,false))
+                activeCatalog=catalog
             } catch(_:Exception){problem=R.string.error_state}
         }
     }
-    fun exit(){activeCatalog=null;queueIDs=emptyList();skippedIDs=emptyList();passSkipped=false}
-    fun reviewSkipped(){passSkipped=true}
+    fun exit(){activeCatalog=null;queueIDs=emptyList();skippedIDs=emptyList();passSkipped=false;reviewedSkipped=emptySet()}
+    fun reviewSkipped(){val id=activeCatalog?.id?:return;viewModelScope.launch{state.dao.resetReview(id);state.dao.upsertSession(QueueSessionRow(id,true));reviewedSkipped=emptySet();passSkipped=true}}
+    private fun haptic(action:Action){
+        if(!prefs.haptics)return
+        val context=getApplication<Application>()
+        if(android.provider.Settings.System.getInt(context.contentResolver,android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED,1)==0)return
+        val vibrator=if(android.os.Build.VERSION.SDK_INT>=31)context.getSystemService(android.os.VibratorManager::class.java).defaultVibrator else context.getSystemService(android.os.Vibrator::class.java)
+        if(vibrator.hasVibrator()){
+            val duration=when(action){Action.KEEP->20L;Action.TRASH->45L;Action.ALBUM->28L;Action.SKIP->12L;Action.FAVORITE->32L;Action.NONE->0L}
+            if(duration>0)vibrator.vibrate(android.os.VibrationEffect.createOneShot(duration,android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
     fun localAction(action:Action) {
         val row=current ?: return
         if(busy)return
@@ -155,11 +187,12 @@ class AppController(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             busy=true
             try{
-                state.commit(row.id,action,activeCatalog?.id,prefs.favoriteCounts)
+                state.commit(row.id,action,activeCatalog?.id,prefs.favoriteCounts,skippedInReview=passSkipped)
+                haptic(action)
                 if(action==Action.SKIP){
                     skippedIDs=MediaRules.skip(skippedIDs,row.id)
                     queueIDs=queueIDs.filterNot{it==row.id}+row.id
-                    passSkipped=false
+                    if(passSkipped)reviewedSkipped=reviewedSkipped+row.id
                 }
             }catch(_:Exception){problem=R.string.error_state}
             finally{busy=false}
@@ -216,7 +249,8 @@ class AppController(application: Application) : AndroidViewModel(application) {
                 }
                 state.undoLocal(latest)
                 if(latest.catalog==activeCatalog?.id){
-                    skippedIDs=state.dao.queue(latest.catalog!!).filter{it.skipped}.map{it.assetId}
+                    val queue=state.dao.queue(latest.catalog!!)
+                    skippedIDs=queue.filter{it.skipped}.map{it.assetId};reviewedSkipped=queue.filter{it.reviewed}.mapTo(HashSet()){it.assetId}
                     queueIDs=listOf(latest.assetId)+queueIDs.filterNot{it==latest.assetId}
                 }
             }catch(_:Exception){busy=false;nativeRequest=null;problem=R.string.error_native_undo}
@@ -280,6 +314,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
                             if(value==null || value==row.nativeFavorite){state.dao.operation(op.copy(state="failed"));problem=R.string.error_native}
                             else {
                                 state.commit(row.id,Action.FAVORITE,activeCatalog?.id,prefs.favoriteCounts,true,value,nativeOperationId=op.id)
+                                haptic(Action.FAVORITE)
                             }
                         }
                         "undoFavorite" -> {
@@ -297,6 +332,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
                             val destination=requireNotNull(request.destination)
                             if(library.moveAfterGrant(row,destination)){
                                 state.commit(row.id,Action.ALBUM,activeCatalog?.id,nativeVerified=true,newSource=destination,nativeOperationId=op.id)
+                                haptic(Action.ALBUM)
                                 val old=state.dao.album(destination) ?: AlbumRow(destination)
                                 state.dao.upsertAlbum(old.copy(used=System.currentTimeMillis()))
                                 state.dao.operation(op.copy(state="confirmed"))

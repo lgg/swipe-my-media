@@ -49,4 +49,10 @@ final class MediaRulesTests: XCTestCase {
         XCTAssertFalse(MediaRules.thresholdAlert(unsorted: 100, threshold: 100, adequateAccess: true, scanComplete: true, enabled: true, period: "today", previousPeriod: nil))
         XCTAssertFalse(MediaRules.thresholdAlert(unsorted: 101, threshold: 100, adequateAccess: true, scanComplete: true, enabled: true, period: "today", previousPeriod: "today"))
     }
+    func testLargeLibraryOrderingPreservesIdentity(){
+        let records=(0..<100_000).map { Media(id:String($0),created:Int64(100_000-$0),bytes:$0%100 == 0 ? nil:Int64($0),kind:.photo) }
+        let sorted=MediaRules.ordered(records,.smallest)
+        XCTAssertEqual(Set(sorted.map(\.id)).count,100_000)
+        XCTAssertTrue(sorted.suffix(1000).allSatisfy{$0.bytes==nil})
+    }
 }

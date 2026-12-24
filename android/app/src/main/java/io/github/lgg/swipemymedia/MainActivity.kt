@@ -25,12 +25,13 @@ class MainActivity: ComponentActivity() {
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
     private fun accessAvailable():Boolean=mediaPermissions().any{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
+    private fun fullAccess():Boolean=if(Build.VERSION.SDK_INT>=33)checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)==PackageManager.PERMISSION_GRANTED&&(!controller.prefs.includeVideos||checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)==PackageManager.PERMISSION_GRANTED)else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             LaunchedEffect(Unit){access=accessAvailable()}
             val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
-                access=accessAvailable()
+                access=accessAvailable();controller.setAccess(fullAccess())
                 if(access){controller.observe();controller.refresh()}
             }
             val operations=rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){
@@ -56,11 +57,12 @@ class MainActivity: ComponentActivity() {
                 SwipeApp(controller,access,requestAccess,native,{directory.launch(null)})
             }
         }
+        controller.setAccess(fullAccess())
         if(accessAvailable()){controller.observe();controller.refresh()}
     }
     override fun onResume(){
         super.onResume()
-        access=accessAvailable()
+        access=accessAvailable();controller.setAccess(fullAccess())
         if(access)controller.refresh()
     }
 }

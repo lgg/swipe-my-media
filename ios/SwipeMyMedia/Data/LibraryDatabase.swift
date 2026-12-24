@@ -41,6 +41,7 @@ struct HistoryRow: Codable, FetchableRecord, PersistableRecord, Identifiable {
     let oldTrashPrior: String?
     let catalog: String?
     let oldSkipPosition: Int64?
+    var oldSkipReviewed:Bool=false
     let native: Bool
     var nativeOperationID: String? = nil
     let eventTime: Int64
@@ -62,6 +63,7 @@ struct QueueRow: Codable, FetchableRecord, PersistableRecord {
     let assetId: String
     let position: Int64
     let skipped: Bool
+    var reviewed:Bool=false
 }
 struct BatchRow: Codable, FetchableRecord, PersistableRecord {
     static let databaseTableName = "batches"
@@ -96,15 +98,16 @@ final class LibraryDatabase {
                 CREATE TABLE history (
                   id INTEGER PRIMARY KEY AUTOINCREMENT, assetId TEXT NOT NULL, action TEXT NOT NULL,
                   oldDecision TEXT NOT NULL, oldFavorite INTEGER NOT NULL, oldNativeFavorite INTEGER NOT NULL,
-                  oldTrashPrior TEXT, catalog TEXT, oldSkipPosition INTEGER,
+                  oldTrashPrior TEXT, catalog TEXT, oldSkipPosition INTEGER, oldSkipReviewed INTEGER NOT NULL,
                   native INTEGER NOT NULL, nativeOperationID TEXT, eventTime INTEGER NOT NULL, undone INTEGER NOT NULL
                 );
                 CREATE INDEX history_undo ON history(undone,id);
                 CREATE TABLE queue (
-                  catalog TEXT NOT NULL, assetId TEXT NOT NULL, position INTEGER NOT NULL, skipped INTEGER NOT NULL,
+                  catalog TEXT NOT NULL, assetId TEXT NOT NULL, position INTEGER NOT NULL, skipped INTEGER NOT NULL, reviewed INTEGER NOT NULL,
                   PRIMARY KEY(catalog,assetId)
                 );
                 CREATE INDEX queue_order ON queue(catalog,position);
+                CREATE TABLE queue_sessions (catalog TEXT PRIMARY KEY NOT NULL,reviewing INTEGER NOT NULL);
                 CREATE TABLE batches (
                   namespace TEXT NOT NULL, assetId TEXT NOT NULL, batch INTEGER NOT NULL, slot INTEGER NOT NULL,
                   PRIMARY KEY(namespace,assetId)
@@ -115,6 +118,7 @@ final class LibraryDatabase {
                   expected TEXT NOT NULL, prior TEXT NOT NULL, state TEXT NOT NULL, created INTEGER NOT NULL
                 );
                 CREATE INDEX operation_state ON operations(state);
+                CREATE TABLE analysis_cache (assetId TEXT PRIMARY KEY NOT NULL,revision INTEGER NOT NULL,digest TEXT,verifiedBytes INTEGER,perceptual TEXT);
                 CREATE TABLE albums (id TEXT PRIMARY KEY NOT NULL,pinned INTEGER NOT NULL,used INTEGER NOT NULL);
                 CREATE TABLE accomplishments (id TEXT PRIMARY KEY NOT NULL,earned INTEGER NOT NULL);
                 CREATE TABLE catalog_completions (id TEXT PRIMARY KEY NOT NULL,completed INTEGER NOT NULL);
@@ -155,24 +159,23 @@ final class LibraryDatabase {
     }
 
     func commit(_ id: String, action: SortAction, catalog: String? = nil, favoriteCounts: Bool = false,
-                nativeVerified: Bool = false, newNativeFavorite: Bool? = nil, nativeOperationID: String? = nil, undoData: String? = nil) throws {
+                nativeVerified: Bool = false, newNativeFavorite: Bool? = nil, nativeOperationID: String? = nil, undoData: String? = nil, skippedInReview:Bool=false) throws {
         try queue.write { db in
             guard var row = try AssetRow.fetchOne(db, key: id), row.present, !row.confirmedTrash else { throw StateError.unavailable }
             if action == .none { return }
             if (action == .album || newNativeFavorite != nil) && !nativeVerified { throw StateError.nativeConfirmationRequired }
-            let oldSkip: Int64?
-            if let catalog {
-                oldSkip = try Int64.fetchOne(db, sql: "SELECT position FROM queue WHERE catalog=? AND assetId=? AND skipped=1", arguments: [catalog,id])
-            } else { oldSkip = nil }
+            let oldSkip:QueueRow?
+            if let catalog{oldSkip=try QueueRow.fetchOne(db,sql:"SELECT * FROM queue WHERE catalog=? AND assetId=? AND skipped=1",arguments:[catalog,id])}else{oldSkip=nil}
             var nativeOperation:OperationRow?
             if nativeVerified {
                 guard let nativeOperationID, let operation=try OperationRow.fetchOne(db,key:nativeOperationID),
                     operation.assetId==id,operation.state=="prepared" else{throw StateError.invalidOperation}
+                guard (action == .album && operation.kind=="album") || (action == .favorite && operation.kind=="favorite" && operation.expected==newNativeFavorite.map({String($0)})) else{throw StateError.invalidOperation}
                 nativeOperation=operation
             }
             let history = HistoryRow(assetId: id, action: action.rawValue, oldDecision: row.decision,
                     oldFavorite: row.localFavorite, oldNativeFavorite: row.nativeFavorite,
-                    oldTrashPrior: row.trashPrior, catalog: catalog, oldSkipPosition: oldSkip,
+                    oldTrashPrior: row.trashPrior, catalog: catalog, oldSkipPosition: oldSkip?.position,oldSkipReviewed:oldSkip?.reviewed ?? false,
                     native: nativeVerified, nativeOperationID:nativeOperationID, eventTime: Int64(Date().timeIntervalSince1970))
             try history.insert(db)
             switch action {
@@ -188,7 +191,7 @@ final class LibraryDatabase {
             case .skip:
                 guard let catalog, row.decision == Decision.unsorted.rawValue else { throw StateError.invalidOperation }
                 let position = (try Int64.fetchOne(db, sql:"SELECT MAX(position) FROM queue WHERE catalog=?", arguments:[catalog]) ?? 0) + 1
-                try QueueRow(catalog: catalog, assetId: id, position: position, skipped: true).save(db)
+                try QueueRow(catalog: catalog, assetId: id, position: position, skipped: true,reviewed:skippedInReview).save(db)
             }
             try row.save(db)
             if row.decision != Decision.unsorted.rawValue && action != .skip {
@@ -240,10 +243,17 @@ final class LibraryDatabase {
             guard var h = try HistoryRow.fetchOne(db, sql: "SELECT * FROM history WHERE undone=0 ORDER BY id DESC LIMIT 1"),
                   h.id == historyID, !h.native else { throw StateError.staleHistory }
             guard var current = try AssetRow.fetchOne(db, key: h.assetId), current.present, !current.confirmedTrash else { throw StateError.unavailable }
+            switch SortAction(rawValue:h.action){
+            case .keep: guard current.decision==Decision.kept.rawValue else{throw StateError.staleHistory}
+            case .trash: guard current.decision==Decision.pending.rawValue else{throw StateError.staleHistory}
+            case .favorite: guard current.localFavorite != h.oldFavorite else{throw StateError.staleHistory}
+            case .skip: guard current.decision==Decision.unsorted.rawValue else{throw StateError.staleHistory}
+            default: throw StateError.invalidOperation
+            }
             if h.action == SortAction.skip.rawValue {
                 guard let catalog = h.catalog else { throw StateError.invalidOperation }
                 try db.execute(sql:"DELETE FROM queue WHERE catalog=? AND assetId=?",arguments:[catalog,current.id])
-                if let position = h.oldSkipPosition { try QueueRow(catalog:catalog,assetId:current.id,position:position,skipped:true).save(db) }
+                if let position = h.oldSkipPosition { try QueueRow(catalog:catalog,assetId:current.id,position:position,skipped:true,reviewed:h.oldSkipReviewed).save(db) }
             } else {
                 current.decision=h.oldDecision; current.localFavorite=h.oldFavorite; current.trashPrior=h.oldTrashPrior
                 try current.save(db)

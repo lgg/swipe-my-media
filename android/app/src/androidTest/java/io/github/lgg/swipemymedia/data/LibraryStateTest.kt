@@ -57,4 +57,25 @@ class LibraryStateTest {
         assertEquals(Decision.UNSORTED.name,state.dao.asset(row().id)?.decision)
         assertNull(state.dao.latestHistory())
     }
+    @Test fun nativeCommitRequiresMatchingJournal()=runBlocking {
+        state.reconcile(listOf(row()))
+        try {
+            state.commit(row().id,Action.FAVORITE,nativeVerified=true,newNativeFavorite=true,nativeOperationId="missing")
+            fail("Missing native journal must fail")
+        } catch (_:IllegalArgumentException) {}
+        val op=OperationRow("favorite",row().id,"favorite","true","false")
+        state.dao.operation(op)
+        state.commit(row().id,Action.FAVORITE,nativeVerified=true,newNativeFavorite=true,nativeOperationId=op.id)
+        assertEquals("confirmed",state.dao.getOperation(op.id)?.state)
+        assertEquals(op.id,state.dao.latestHistory()?.nativeOperationId)
+    }
+    @Test fun skipReviewPersistsAndUndoRestoresPriorSkip()=runBlocking {
+        state.reconcile(listOf(row()))
+        state.commit(row().id,Action.SKIP,"cat")
+        state.commit(row().id,Action.SKIP,"cat",skippedInReview=true)
+        assertTrue(state.dao.queue("cat").single().reviewed)
+        state.undoLocal(requireNotNull(state.dao.latestHistory()))
+        assertFalse(state.dao.queue("cat").single().reviewed)
+        assertEquals(Decision.UNSORTED.name,state.dao.asset(row().id)?.decision)
+    }
 }

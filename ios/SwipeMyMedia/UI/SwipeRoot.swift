@@ -23,7 +23,7 @@ extension EnvironmentValues{var appGlass:Bool{get{self[GlassKey.self]}set{self[G
 struct NativeGlass:ViewModifier{
     @Environment(\.appGlass) var enabled
     @ViewBuilder func body(content:Content)->some View {
-        if #available(iOS 26.0,*),enabled{content.glassEffect(.regular,in:.capsule)}else{content}
+        if #available(iOS 26.0,*),enabled{content.glassEffect(.regular,in:Capsule())}else{content}
     }
 }
 struct IconButton:View{
@@ -190,6 +190,7 @@ struct Viewer:View{
     @ObservedObject var model:AppModel
     @State var translation:CGSize = .zero
     @State var albumPicker=false
+    @State var mediaZoom:CGFloat=1
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     var body:some View{
         VStack(spacing:6){
@@ -211,14 +212,14 @@ struct Viewer:View{
                 if model.preferences.filename{Text(row.name).font(.caption)}
                 GeometryReader{geo in
                     ZStack(alignment:.top){
-                        FullPhoto(row:row,model:model,end:{if model.preferences.autoAdvance{model.action(.skip)}})
+                        FullPhoto(row:row,model:model,end:{if model.preferences.autoAdvance{model.action(.skip)}},zoomChanged:{mediaZoom=$0})
                             .id(row.id)
                             .task(id:row.id){await model.resolveSize(row)}
                             .offset(translation)
                             .rotationEffect(.degrees(reduceMotion ? 0:translation.width/45))
-                            .gesture(DragGesture(minimumDistance:16).onChanged{value in translation=value.translation}.onEnded{value in
+                            .gesture(DragGesture(minimumDistance:16).onChanged{value in if mediaZoom<=1{translation=value.translation}}.onEnded{value in
                                 let threshold=geo.size.width*(model.preferences.sensitivity == .easy ? 0.13:model.preferences.sensitivity == .strict ? 0.33:0.22)
-                                if max(abs(value.translation.width),abs(value.translation.height))>=threshold{perform(mapped(value.translation))}
+                                if mediaZoom<=1 && max(abs(value.translation.width),abs(value.translation.height))>=threshold{perform(mapped(value.translation))}
                                 withAnimation(reduceMotion ? nil:.spring(response:0.28,dampingFraction:0.8)){translation = .zero}
                             })
                             .accessibilityAction(named:Text(L("keep"))){perform(.keep)}
@@ -229,11 +230,12 @@ struct Viewer:View{
                         if abs(translation.width)+abs(translation.height)>18{let action=mapped(translation);AppIcon(mark:action.icon,label:action.label,color:action.tint).padding(12).background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius:12))}
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
+                if model.preferences.quickAlbums{ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(model.photos.albums().sorted{(model.albumPreferences[$0.id]?.used ?? 0)>(model.albumPreferences[$1.id]?.used ?? 0)}.prefix(6)){album in Button(album.title){model.chooseAlbums([album.id])}.buttonStyle(.bordered)}}}}
                 if model.preferences.actionButtons{HStack{ForEach(SortAction.allCases.filter{$0 != .none},id:\.self){action in Button{perform(action)}label:{AppIcon(mark:action.icon,label:action.label,color:action.tint).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.plain)}}}
             }else{
                 Spacer()
                 let skipped=model.skipped.filter{id in model.rows.contains{$0.id==id && $0.decision==Decision.unsorted.rawValue}}.count
-                if skipped>0{Text(String(format:L("skipped_remaining"),skipped));Button(L("review_skipped")){model.reviewPass=true}}
+                if skipped>0{Text(String(format:L("skipped_remaining"),skipped));Button(L("review_skipped")){model.reviewSkipped()}}
                 else{Text(L("finished"));if !model.pending.isEmpty{Button(L("review")){model.exit();model.section = .deletionQueue}}}
                 Button(L("back")){model.exit()}
                 Spacer()
@@ -254,11 +256,13 @@ struct FullPhoto:View{
     let row:AssetRow
     @ObservedObject var model:AppModel
     var end:()->Void={}
+    var zoomChanged:(CGFloat)->Void={_ in}
     @State var image:UIImage?
     @State var request:PHImageRequestID?
     @State var loading:Double=0
     @State var player:AVPlayer?
     @State var zoom:CGFloat=1
+    @State var pan:CGSize = .zero
     @State var unavailable=false
     @State var livePhoto:PHLivePhoto?
     var body:some View{
@@ -269,7 +273,7 @@ struct FullPhoto:View{
                 VStack{Spacer();HStack{Spacer();IconButton(mark:model.sessionAudio ? .sound:.mute,label:L(model.sessionAudio ? "mute":"unmute")){model.sessionAudio.toggle()}}}
             }else if let livePhoto{LivePhotoSurface(photo:livePhoto)}
             else if let image{
-                Image(uiImage:image).resizable().scaledToFit().scaleEffect(zoom).gesture(MagnificationGesture().onChanged{zoom=max(1,min(4,$0))}).onTapGesture(count:2){zoom=zoom>1 ? 1:2}
+                Image(uiImage:image).resizable().scaledToFit().scaleEffect(zoom).offset(pan).gesture(MagnificationGesture().onChanged{zoom=max(1,min(4,$0));zoomChanged(zoom);if zoom==1{pan = .zero}}).simultaneousGesture(DragGesture().onChanged{if zoom>1{pan=$0.translation}}).onTapGesture(count:2){zoom=zoom>1 ? 1:2;zoomChanged(zoom);if zoom==1{pan = .zero}}
             }else if unavailable{Text(L("error_access"))}
             else{ProgressView(value:loading)}
         }.task(id:row.id){
@@ -294,9 +298,9 @@ struct FullPhoto:View{
                 }
             }
         }.onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)){note in
-            guard let item=player?.currentItem,note.object as? AVPlayerItem === item else{return}
+            guard let item=player?.currentItem,let ended=note.object as? AVPlayerItem,ended === item else{return}
             if model.preferences.autoAdvance{end()}else if model.preferences.loop{player?.seek(to:.zero);player?.play()}
-        }.onDisappear{player?.pause();if let request{model.photos.imageManager.cancelImageRequest(request)}}
+        }.onDisappear{zoomChanged(1);player?.pause();if let request{model.photos.imageManager.cancelImageRequest(request)}}
     }
 }
 struct AlbumPicker:View{

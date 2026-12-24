@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import Photos
 import GRDB
 
@@ -27,6 +28,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     @Published var queueIDs:[String]=[]
     @Published var skipped:[String]=[]
     @Published var reviewPass=false
+    @Published var reviewedSkipped=Set<String>()
     @Published var busy=false
     @Published var celebrate=false
     @Published var showStory=false
@@ -60,7 +62,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     var catalogs:[Catalog] { Catalogs.ordered(Catalogs.build(namespace:namespace,assets:scoped,mode:preferences.mode,batches:batches),order:preferences.catalogOrder) }
     var current:AssetRow? {
         let map=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0)})
-        for id in queueIDs where reviewPass || !skipped.contains(id) {
+        for id in queueIDs where (reviewPass ? !reviewedSkipped.contains(id):!skipped.contains(id)) {
             if let row=map[id],row.present,row.decision==Decision.unsorted.rawValue{return row}
         }
         return nil
@@ -129,7 +131,19 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                         seen.formUnion(batch.map(\.id))
                         Task{@MainActor in self?.indexingCount=count;self?.indexedTotal=total;self?.reload()}
                     }
-                    try store.reconcile([],completeAccessIDs:previous.subtracting(seen))
+                    let missing=previous.subtracting(seen)
+                    if PhotoLibrary.authorization == .authorized {
+                        let options=PHFetchOptions();options.includeHiddenAssets=true
+                        let accessible=PHAsset.fetchAssets(withLocalIdentifiers:Array(missing),options:options)
+                        var hidden=Set<String>()
+                        accessible.enumerateObjects{asset,_,_ in hidden.insert(asset.localIdentifier)}
+                        try store.queue.write{db in
+                            for id in missing{
+                                if hidden.contains(id){try db.execute(sql:"UPDATE assets SET present=0 WHERE id=?",arguments:[id])}
+                                else{try db.execute(sql:"UPDATE assets SET present=0, decision='unsorted',trashPrior=NULL WHERE id=?",arguments:[id])}
+                            }
+                        }
+                    }else{try store.reconcile([],completeAccessIDs:missing)}
                 }.value
                 scanComplete=true
             } catch{problem=L("error_scan")}
@@ -171,10 +185,14 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 }
             }
             queueIDs=MediaRules.queue(snapshot,skipped:skipped,current:map)
-            reviewPass=false;active=catalog
+            reviewedSkipped=Set(stored.filter(\.reviewed).map(\.assetId))
+            if hasRemaining{reviewPass=try store.queue.read{db in try Bool.fetchOne(db,sql:"SELECT reviewing FROM queue_sessions WHERE catalog=?",arguments:[catalog.id]) ?? false}}else{reviewPass=false}
+            if !hasRemaining{try store.queue.write{db in try db.execute(sql:"INSERT OR REPLACE INTO queue_sessions(catalog,reviewing) VALUES (?,0)",arguments:[catalog.id])}}
+            active=catalog
         }catch{problem=L("error_state")}
     }
-    func exit(){active=nil;queueIDs=[];skipped=[];reviewPass=false}
+    func exit(){active=nil;queueIDs=[];skipped=[];reviewPass=false;reviewedSkipped=[]}
+    func reviewSkipped(){guard let catalog=active,let store else{return};do{try store.queue.write{db in try db.execute(sql:"UPDATE queue SET reviewed=0 WHERE catalog=?",arguments:[catalog.id]);try db.execute(sql:"INSERT OR REPLACE INTO queue_sessions(catalog,reviewing) VALUES (?,1)",arguments:[catalog.id])};reviewedSkipped=[];reviewPass=true}catch{problem=L("error_state")}}
     func completeCatalog(){
         guard let catalog=active,!catalog.assets.isEmpty,let store,queueIDs.allSatisfy({id in !rows.contains{$0.id==id&&$0.decision==Decision.unsorted.rawValue}})else{return}
         do{try store.queue.write{db in try db.execute(sql:"INSERT OR IGNORE INTO catalog_completions(id,completed) VALUES (?,?)",arguments:[catalog.id,Int64(Date().timeIntervalSince1970)])};reload()}catch{problem=L("error_state")}
@@ -195,11 +213,11 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                     try store.prepare(op)
                     try await photos.setFavorite(row.id,value:value)
                     try store.commit(row.id,action:action,catalog:active?.id,favoriteCounts:preferences.favoriteCounts,nativeVerified:true,newNativeFavorite:value,nativeOperationID:op.id)
-                }else{try store.commit(row.id,action:action,catalog:active?.id,favoriteCounts:preferences.favoriteCounts)}
+                }else{try store.commit(row.id,action:action,catalog:active?.id,favoriteCounts:preferences.favoriteCounts,skippedInReview:reviewPass)}
                 if action == .skip{
-                    skipped=MediaRules.skip(skipped,row.id);queueIDs=queueIDs.filter{$0 != row.id}+[row.id];reviewPass=false
+                    skipped=MediaRules.skip(skipped,row.id);queueIDs=queueIDs.filter{$0 != row.id}+[row.id];if reviewPass{reviewedSkipped.insert(row.id)}
                 }
-                if preferences.haptics{UIImpactFeedbackGenerator(style:action == .trash ? .medium : .light).impactOccurred()}
+                if preferences.haptics{let style:UIImpactFeedbackGenerator.FeedbackStyle=action == .trash ? .rigid:action == .album ? .medium:action == .favorite ? .soft:.light;UIImpactFeedbackGenerator(style:style).impactOccurred()}
             }catch{problem=L("error_native")}
         }
     }
@@ -269,7 +287,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 }else{try store.undoLocal(id)}
                 if h.catalog==active?.id{
                     queueIDs=[h.assetId]+queueIDs.filter{$0 != h.assetId}
-                    if let catalog=h.catalog{skipped=try store.queue.read{db in try QueueRow.fetchAll(db,sql:"SELECT * FROM queue WHERE catalog=? AND skipped=1 ORDER BY position",arguments:[catalog]).map(\.assetId)}}
+                    if let catalog=h.catalog{let queue=try store.queue.read{db in try QueueRow.fetchAll(db,sql:"SELECT * FROM queue WHERE catalog=? AND skipped=1 ORDER BY position",arguments:[catalog])};skipped=queue.map(\.assetId);reviewedSkipped=Set(queue.filter(\.reviewed).map(\.assetId))}
                 }
             }catch{problem=L("error_native_undo")}
         }
