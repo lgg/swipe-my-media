@@ -1,0 +1,61 @@
+package io.github.lgg.swipemymedia
+
+import android.Manifest
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.*
+import io.github.lgg.swipemymedia.ui.*
+
+class MainActivity: ComponentActivity() {
+    private val controller:AppController by viewModels()
+    private fun mediaPermissions():Array<String> = when {
+        Build.VERSION.SDK_INT>=34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        Build.VERSION.SDK_INT>=33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO)
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    private fun accessAvailable():Boolean=mediaPermissions().any{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
+    override fun onCreate(savedInstanceState:Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            var access by remember{mutableStateOf(accessAvailable())}
+            val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
+                access=accessAvailable()
+                if(access){controller.observe();controller.refresh()}
+            }
+            val operations=rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){
+                controller.nativeResult(it.resultCode==Activity.RESULT_OK)
+            }
+            val native:(PendingIntent)->Unit={operations.launch(IntentSenderRequest.Builder(it.intentSender).build())}
+            val directory=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
+                if(uri!=null){
+                    try{
+                        val id=android.provider.DocumentsContract.getTreeDocumentId(uri)
+                        val path=id.substringAfter(':',"").trim('/')
+                        // Scope the MediaStore source to a selected indexed directory; root is not a source.
+                        if(path.isNotBlank())controller.settings{it.copy(source="$path/")}
+                        else controller.problem=R.string.error_access
+                    }catch(_:Exception){controller.problem=R.string.error_access}
+                }
+            }
+            val requestAccess={permissions.launch(mediaPermissions())}
+            SwipeTheme(controller.prefs) {
+                SwipeApp(controller,access,requestAccess,native,{directory.launch(null)})
+            }
+        }
+        if(accessAvailable()){controller.observe();controller.refresh()}
+    }
+    override fun onResume(){
+        super.onResume()
+        if(accessAvailable())controller.refresh()
+    }
+}

@@ -225,6 +225,21 @@ class LibraryState(private val db: LibraryDatabase) {
         dao.markUndone(history.seq)
     }
 
+    suspend fun finishNativeUndo(history: HistoryRow, verifiedSource: String? = null, verifiedFavorite: Boolean? = null) = db.withTransaction {
+        require(history.native && !history.undone && dao.latestHistory()?.seq == history.seq)
+        val current = requireNotNull(dao.asset(history.assetId))
+        require(current.present && !current.confirmedTrash)
+        when(history.action) {
+            Action.ALBUM.name -> require(verifiedSource == history.oldSource)
+            Action.FAVORITE.name -> require(verifiedFavorite == history.oldNativeFavorite)
+            else -> error("Unsupported native reversal")
+        }
+        dao.upsertAsset(current.copy(decision=history.oldDecision, localFavorite=history.oldFavorite,
+            nativeFavorite=verifiedFavorite ?: current.nativeFavorite,
+            source=verifiedSource ?: current.source,trashPrior=history.oldTrashPrior))
+        dao.markUndone(history.seq)
+    }
+
     suspend fun resetSorting(ids: Collection<String>) = db.withTransaction {
         for (id in ids.distinct()) dao.asset(id)?.let { row ->
             if(row.present && !row.confirmedTrash) dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null))
