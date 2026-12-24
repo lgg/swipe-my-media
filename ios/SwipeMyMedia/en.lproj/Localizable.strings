@@ -39,8 +39,8 @@
 "ungrouped" = "Ungrouped";
 "unknown_date" = "Unknown date";
 "unknown_size" = "Unknown size";
-"top" = "Top %1$d";
-"batch_number" = "Batch %1$d";
+"top" = "Top %1$ld";
+"batch_number" = "Batch %1$ld";
 "size_gb" = "1 GB and above";
 "size_100mb" = "100 MB–1 GB";
 "size_10mb" = "10–100 MB";
@@ -53,7 +53,7 @@
 "album_count" = "Assigned to albums";
 "completed_catalogs" = "Completed catalogs";
 "indexing" = "Indexing library";
-"indexed_count" = "%1$d indexed";
+"indexed_count" = "%1$ld indexed";
 "completed" = "Completed";
 "shuffle" = "Shuffle";
 "series" = "Series Duel";
@@ -78,14 +78,14 @@
 "no_pending" = "Nothing marked for deletion";
 "no_history" = "No sorting actions";
 "finished" = "Catalog complete";
-"skipped_remaining" = "%1$d skipped items";
+"skipped_remaining" = "%1$ld skipped items";
 "review_skipped" = "Review skipped";
 "cancel_mark" = "Remove from deletion queue";
 "clear_queue" = "Clear queue";
 "confirm_trash" = "Send selected media to system trash?";
 "trash_explanation" = "Media remains recoverable through the system gallery according to its retention policy.";
-"count_total" = "%1$d / %2$d";
-"percent" = "%1$d%%";
+"count_total" = "%1$ld / %2$ld";
+"percent" = "%1$ld%%";
 "all_categories" = "All categories";
 "general" = "General";
 "appearance" = "Appearance";

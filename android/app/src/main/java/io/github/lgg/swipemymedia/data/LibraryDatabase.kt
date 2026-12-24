@@ -40,7 +40,8 @@ data class HistoryRow(
     val oldSkipPosition: Long?,
     val eventTime: Long = System.currentTimeMillis(),
     val undone: Boolean = false,
-    val native: Boolean = false
+    val native: Boolean = false,
+    val nativeOperationId: String? = null
 )
 @Entity(tableName = "lifetime", indices = [Index("sorted"), Index("trashed")])
 data class LifetimeRow(
@@ -80,7 +81,7 @@ interface LibraryDao {
     suspend fun presentAssets(): List<AssetRow>
     @Query("SELECT * FROM assets WHERE id = :id")
     suspend fun asset(id: String): AssetRow?
-    @Query("SELECT * FROM assets WHERE decision = 'PENDING' AND confirmedTrash = 0 AND present = 1 ORDER BY created DESC")
+    @Query("SELECT * FROM assets WHERE decision = 'PENDING' AND confirmedTrash = 0 ORDER BY created DESC")
     fun observePending(): Flow<List<AssetRow>>
     @Query("SELECT * FROM assets WHERE decision = 'PENDING' AND confirmedTrash = 0")
     suspend fun allPending(): List<AssetRow>
@@ -156,18 +157,19 @@ class LibraryState(private val db: LibraryDatabase) {
         }
     }
     suspend fun commit(id: String, action: Action, catalog: String? = null, favoriteCounts: Boolean = false,
-                       nativeVerified: Boolean = false, newNativeFavorite: Boolean? = null, newSource: String? = null) =
+                       nativeVerified: Boolean = false, newNativeFavorite: Boolean? = null, newSource: String? = null, nativeOperationId: String? = null) =
         db.withTransaction {
             val row = requireNotNull(dao.asset(id))
             require(row.present && !row.confirmedTrash)
             if (action == Action.NONE) return@withTransaction
             require(action != Action.ALBUM || (nativeVerified && newSource != null))
             require(newNativeFavorite == null || nativeVerified)
+            val nativeOp=if(nativeVerified)requireNotNull(dao.getOperation(requireNotNull(nativeOperationId))).also{require(it.assetId==id&&it.state=="prepared")}else null
             val rows = if (catalog != null) dao.queue(catalog) else emptyList()
             val oldSkip = rows.firstOrNull { it.assetId == id && it.skipped }?.position
             dao.history(HistoryRow(assetId=id, action=action.name, oldDecision=row.decision,
                 oldFavorite=row.localFavorite, oldNativeFavorite=row.nativeFavorite, oldSource=row.source,
-                oldTrashPrior=row.trashPrior, catalog=catalog, oldSkipPosition=oldSkip, native=nativeVerified))
+                oldTrashPrior=row.trashPrior, catalog=catalog, oldSkipPosition=oldSkip, native=nativeVerified, nativeOperationId=nativeOperationId))
             val next = when (action) {
                 Action.KEEP -> row.copy(decision=Decision.KEPT.name, trashPrior=null)
                 Action.ALBUM -> row.copy(decision=Decision.ALBUM.name, source=requireNotNull(newSource), trashPrior=null)
@@ -188,6 +190,7 @@ class LibraryState(private val db: LibraryDatabase) {
                 val previous = dao.lifetime(id) ?: LifetimeRow(id,row.kind)
                 dao.upsertLifetime(previous.copy(sorted=true,albumAssigned=previous.albumAssigned || action==Action.ALBUM))
             }
+            nativeOp?.let{dao.operation(it.copy(state="confirmed"))}
         }
 
     suspend fun cancelMark(id: String) = db.withTransaction {
@@ -203,7 +206,7 @@ class LibraryState(private val db: LibraryDatabase) {
         val row = requireNotNull(dao.asset(id))
         require(row.decision == Decision.PENDING.name)
         val old = dao.lifetime(id) ?: LifetimeRow(id,row.kind)
-        dao.upsertLifetime(old.copy(sorted=true,trashed=true,trashBytes=if(old.trashed) old.trashBytes else row.bytes))
+        dao.upsertLifetime(old.copy(sorted=true,trashed=true,trashBytes=if(old.trashed) old.trashBytes ?: row.bytes else row.bytes))
         dao.upsertAsset(row.copy(present=false,confirmedTrash=true,decision=Decision.UNSORTED.name,trashPrior=null))
         dao.operation(op.copy(state="confirmed"))
     }

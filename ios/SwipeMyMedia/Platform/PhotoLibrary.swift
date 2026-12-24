@@ -94,6 +94,12 @@ final class PhotoLibrary {
                 for album in additions { PHAssetCollectionChangeRequest(for:album)?.addAssets([item] as NSArray) }
             }
         }
+        for album in additions{
+            let assets=PHAsset.fetchAssets(in:album,options:nil)
+            var found=false
+            assets.enumerateObjects{asset,_,stop in if asset.localIdentifier==id{found=true;stop.pointee=true}}
+            guard found else{throw PhotoLibraryError.operationFailed}
+        }
         return Set(additions.map(\.localIdentifier))
     }
     func remove(_ id: String, from albumIDs: Set<String>) async throws {
@@ -109,6 +115,11 @@ final class PhotoLibrary {
         }
         try await PHPhotoLibrary.shared().performChanges {
             for album in writable { PHAssetCollectionChangeRequest(for:album)?.removeAssets([item] as NSArray) }
+        }
+        for album in writable{
+            var found=false
+            PHAsset.fetchAssets(in:album,options:nil).enumerateObjects{asset,_,stop in if asset.localIdentifier==id{found=true;stop.pointee=true}}
+            guard !found else{throw PhotoLibraryError.operationFailed}
         }
     }
     func setFavorite(_ id: String, value: Bool) async throws {

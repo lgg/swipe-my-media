@@ -100,7 +100,9 @@ fun bytesText(value:Long?):String?=value?.let{
         Wizard(c,requestAccess){c.settings{it.copy(onboarded=true)};wizard=false}
         return
     }
-    if(analysisMode!=null){
+    if(c.reviewSorted!=null){
+        SortedReview(c,c.reviewSorted!!){c.reviewSorted=null}
+    }else if(analysisMode!=null){
         AnalysisReview(c,analysisMode!!){analysisMode=null}
     }else if(c.activeCatalog!=null){
         Viewer(c,native)
@@ -179,7 +181,7 @@ fun bytesText(value:Long?):String?=value?.let{
         if(catalogs.isEmpty()&&!c.syncing)Text(stringResource(R.string.no_media),Modifier.padding(20.dp))
         LazyVerticalGrid(columns=if(c.prefs.grid)GridCells.Adaptive(150.dp)else GridCells.Fixed(1),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             items(catalogs,key={it.id}){catalog->
-                Card(onClick={c.start(catalog)}){
+                Card(onClick={if(catalog.complete)c.reviewSorted=catalog else c.start(catalog)}){
                     Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         val cover=c.rows.firstOrNull{row->row.id==catalog.assets.firstOrNull()?.id}
                         if(cover!=null && c.prefs.grid)Thumbnail(cover,Modifier.fillMaxWidth().height(100.dp))
@@ -187,6 +189,7 @@ fun bytesText(value:Long?):String?=value?.let{
                         Text(stringResource(R.string.count_total,catalog.unsorted,catalog.assets.size),style=MaterialTheme.typography.bodySmall)
                         LinearProgressIndicator(progress={if(catalog.assets.isEmpty())0f else 1f-catalog.unsorted.toFloat()/catalog.assets.size},modifier=Modifier.fillMaxWidth())
                         if(catalog.complete)Text(stringResource(R.string.completed),style=MaterialTheme.typography.labelSmall)
+                        else if(catalog.assets.any{it.decision!=Decision.UNSORTED})TextButton({c.reviewSorted=catalog}){Text(stringResource(R.string.sorted))}
                     }
                 }
             }
@@ -213,10 +216,11 @@ fun bytesText(value:Long?):String?=value?.let{
     var chooseAlbum by remember{mutableStateOf(false)}
     val catalog=c.activeCatalog?:return
     BackHandler{c.exit()}
+    LaunchedEffect(row?.id,c.queueIDs,c.skippedIDs){if(row==null)c.completeCatalog()}
     fun perform(action:Action){
         if(c.busy)return
         when(action){
-            Action.ALBUM->chooseAlbum=true
+            Action.ALBUM->{c.loadAlbums();chooseAlbum=true}
             Action.FAVORITE->if(c.prefs.systemFavorites && row!=null)c.prepareFavorite(row,native)else c.localAction(action)
             else->c.localAction(action)
         }
@@ -283,33 +287,60 @@ fun bytesText(value:Long?):String?=value?.let{
 }
 @Composable fun AlbumPicker(c:AppController,row:AssetRow,dismiss:()->Unit,select:(String)->Unit){
     var filter by remember{mutableStateOf("")};var name by remember{mutableStateOf("")}
-    val albums=c.rows.map{it.source}.distinct().filter{it.contains(filter,true)}.sorted()
+    val pins=c.albumPrefs.associateBy{it.id}
+    val albums=(c.nativeAlbums+c.rows.map{it.source}).distinct().filter{it.contains(filter,true)}.sortedWith(compareByDescending<String>{pins[it]?.pinned==true}.thenByDescending{if(c.prefs.albumOrder==AlbumOrder.RECENT)pins[it]?.used?:0 else 0}.thenBy{it})
     AlertDialog(onDismissRequest=dismiss,title={Text(stringResource(R.string.album_picker))},text={
         Column{
             OutlinedTextField(filter,{filter=it},label={Text(stringResource(R.string.album_search))})
-            LazyColumn(Modifier.heightIn(max=300.dp)){items(albums){album->TextButton({select(album)}){Text(album)}}}
+            LazyColumn(Modifier.heightIn(max=300.dp)){items(albums){album->Row(verticalAlignment=Alignment.CenterVertically){TextButton({select(album)},Modifier.weight(1f)){Text(album)};SmallIcon(Mark.AWARD,if(pins[album]?.pinned==true)R.string.unpin_album else R.string.pin_album){c.pinAlbum(album)}}}}
             OutlinedTextField(name,{name=it},label={Text(stringResource(R.string.directory_name))},singleLine=true)
             TextButton(onClick={select("Pictures/"+name.trim()+"/")},enabled=name.isNotBlank()&&name.none{it=='/'||it=='\\'}&&name.trim()!=".."&&name.trim()!="."){Text(stringResource(R.string.new_album))}
         }
     },confirmButton={TextButton(dismiss){Text(stringResource(R.string.cancel))}})
 }
+@Composable fun SortedReview(c:AppController,catalog:Catalog,close:()->Unit){
+    var reset by remember{mutableStateOf<Set<String>?>(null)}
+    var preview by remember{mutableStateOf<AssetRow?>(null)}
+    val catalogIDs=catalog.assets.map{it.id}.toSet()
+    val rows=c.rows.filter{it.id in catalogIDs&&it.decision!=Decision.UNSORTED.name}
+    Column(Modifier.fillMaxSize().padding(12.dp)){
+        Row(verticalAlignment=Alignment.CenterVertically){SmallIcon(Mark.BACK,R.string.back,click=close);Text(catalog.title());Spacer(Modifier.weight(1f));TextButton({reset=catalogIDs}){Text(stringResource(R.string.reset_sorting))}}
+        LazyVerticalGrid(columns=GridCells.Adaptive(140.dp),modifier=Modifier.weight(1f)){
+            items(rows,key={it.id}){row->Column(Modifier.padding(6.dp)){Thumbnail(row,Modifier.fillMaxWidth().height(100.dp).clickable{preview=row});TextButton({reset=setOf(row.id)}){Text(stringResource(R.string.reset_item))}}}
+        }
+    }
+    if(reset!=null)AlertDialog(onDismissRequest={reset=null},text={Text(stringResource(R.string.sorting_reset_prompt))},confirmButton={TextButton({c.resetSorting(reset!!);reset=null}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({reset=null}){Text(stringResource(R.string.cancel))}})
+    preview?.let{row->AlertDialog(onDismissRequest={preview=null},text={Box(Modifier.height(350.dp)){MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio})}},confirmButton={TextButton({preview=null}){Text(stringResource(R.string.back))}})}
+}
+
 @Composable fun TrashQueue(c:AppController,native:(PendingIntent)->Unit){
     var confirm by remember{mutableStateOf(false)}
+    var clear by remember{mutableStateOf(false)}
+    var preview by remember{mutableStateOf<AssetRow?>(null)}
     val rows=c.pending
+    val groups=rows.groupBy{it.created?.let{date->java.time.YearMonth.from(Instant.ofEpochMilli(date).atZone(ZoneId.systemDefault()))}}
+        .entries.sortedWith(compareByDescending<Map.Entry<java.time.YearMonth?,List<AssetRow>>>{it.key!=null}.thenByDescending{it.key})
     Column(Modifier.fillMaxSize().padding(12.dp)){
         if(rows.isEmpty())Text(stringResource(R.string.no_pending))
         else{
+            val photos=rows.count{it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name}
             Row(verticalAlignment=Alignment.CenterVertically){
-                Text(stringResource(R.string.count_total,rows.count{it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name},rows.size),modifier=Modifier.weight(1f))
+                Column(Modifier.weight(1f)){Text(stringResource(R.string.story_photos,photos));Text(stringResource(R.string.story_videos,rows.size-photos))}
                 Text(bytesText(rows.sumOf{it.bytes?:0})?:stringResource(R.string.unknown_size))
+                TextButton({clear=true}){Text(stringResource(R.string.clear_queue))}
             }
             LazyVerticalGrid(columns=GridCells.Adaptive(115.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                items(rows,key={it.id}){row->Box(Modifier.height(110.dp)){Thumbnail(row,Modifier.fillMaxSize());Box(Modifier.align(Alignment.TopEnd)){SmallIcon(Mark.CLOSE,R.string.cancel_mark){c.cancelMark(row)}}}}
+                groups.forEach{(date,groupRows)->
+                    item(span={GridItemSpan(maxLineSpan)}){Text(date?.format(DateTimeFormatter.ofPattern("LLLL yyyy"))?:stringResource(R.string.unknown_date),style=MaterialTheme.typography.titleSmall)}
+                    items(groupRows,key={it.id}){row->Box(Modifier.height(110.dp)){Thumbnail(row,Modifier.fillMaxSize().clickable{preview=row});Box(Modifier.align(Alignment.TopEnd)){SmallIcon(Mark.CLOSE,R.string.cancel_mark){c.cancelMark(row)}}}}
+                }
             }
-            Button(onClick={confirm=true},enabled=!c.busy,modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.confirm_trash))}
+            Button(onClick={confirm=true},enabled=!c.busy&&rows.any{it.present},modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.confirm_trash))}
         }
     }
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(R.string.trash_explanation))},confirmButton={TextButton({confirm=false;c.prepareTrash(rows,native)}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({confirm=false}){Text(stringResource(R.string.cancel))}})
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(R.string.trash_explanation))},confirmButton={TextButton({confirm=false;c.prepareTrash(rows.filter{it.present},native)}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({confirm=false}){Text(stringResource(R.string.cancel))}})
+    if(clear)AlertDialog(onDismissRequest={clear=false},text={Text(stringResource(R.string.clear_queue))},confirmButton={TextButton({clear=false;c.clearMarks()}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({clear=false}){Text(stringResource(R.string.cancel))}})
+    preview?.let{row->AlertDialog(onDismissRequest={preview=null},text={Box(Modifier.height(350.dp)){MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio})}},confirmButton={TextButton({preview=null}){Text(stringResource(R.string.back))}})}
 }
 @Composable fun Statistics(c:AppController){
     Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
@@ -318,6 +349,7 @@ fun bytesText(value:Long?):String?=value?.let{
         Row{Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name)}.toString(),stringResource(R.string.photos),Modifier.weight(1f));Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.VIDEO.name||it.kind==Kind.SCREEN_RECORDING.name)}.toString(),stringResource(R.string.videos),Modifier.weight(1f))}
         Metric(bytesText(c.lifetime.filter{it.trashed}.sumOf{it.trashBytes?:0})?:stringResource(R.string.unknown_size),stringResource(R.string.volume),Modifier.fillMaxWidth())
         Metric(c.lifetime.count{it.albumAssigned}.toString(),stringResource(R.string.album_count),Modifier.fillMaxWidth())
+        Metric(c.catalogCompletions.size.toString(),stringResource(R.string.completed_catalogs),Modifier.fillMaxWidth())
     }
 }
 @Composable fun Guide(c:AppController){

@@ -68,6 +68,23 @@ class MediaStoreLibrary(private val context: Context) {
         processed
     }
 
+    suspend fun albums():List<String> = withContext(Dispatchers.IO){
+        val directories=linkedSetOf<String>()
+        val kind=MediaStore.Files.FileColumns.MEDIA_TYPE
+        for(volume in MediaStore.getExternalVolumeNames(context)){
+            resolver.query(MediaStore.Files.getContentUri(volume),arrayOf(MC.RELATIVE_PATH),
+                "($kind = ? OR $kind = ?) AND ${MC.IS_TRASHED}=0 AND ${MC.IS_PENDING}=0",
+                arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()),null)?.use{cursor->
+                while(cursor.moveToNext()){
+                    coroutineContext.ensureActive()
+                    val path=cursor.getString(0) ?: continue
+                    if(path.endsWith("/")&&!path.split('/').any{it.startsWith(".")}&&(path.startsWith("DCIM/")||path.startsWith("Pictures/")||path.startsWith("Movies/")))directories.add(path)
+                }
+            }
+        }
+        directories.toList()
+    }
+
     // Only the system-owned trash request is used; there is deliberately no permanent-delete API.
     fun requestTrash(rows: Collection<AssetRow>): PendingIntent {
         require(rows.isNotEmpty())

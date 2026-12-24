@@ -42,6 +42,7 @@ struct HistoryRow: Codable, FetchableRecord, PersistableRecord, Identifiable {
     let catalog: String?
     let oldSkipPosition: Int64?
     let native: Bool
+    var nativeOperationID: String? = nil
     let eventTime: Int64
     var undone = false
 }
@@ -96,7 +97,7 @@ final class LibraryDatabase {
                   id INTEGER PRIMARY KEY AUTOINCREMENT, assetId TEXT NOT NULL, action TEXT NOT NULL,
                   oldDecision TEXT NOT NULL, oldFavorite INTEGER NOT NULL, oldNativeFavorite INTEGER NOT NULL,
                   oldTrashPrior TEXT, catalog TEXT, oldSkipPosition INTEGER,
-                  native INTEGER NOT NULL, eventTime INTEGER NOT NULL, undone INTEGER NOT NULL
+                  native INTEGER NOT NULL, nativeOperationID TEXT, eventTime INTEGER NOT NULL, undone INTEGER NOT NULL
                 );
                 CREATE INDEX history_undo ON history(undone,id);
                 CREATE TABLE queue (
@@ -154,7 +155,7 @@ final class LibraryDatabase {
     }
 
     func commit(_ id: String, action: SortAction, catalog: String? = nil, favoriteCounts: Bool = false,
-                nativeVerified: Bool = false, newNativeFavorite: Bool? = nil) throws {
+                nativeVerified: Bool = false, newNativeFavorite: Bool? = nil, nativeOperationID: String? = nil, undoData: String? = nil) throws {
         try queue.write { db in
             guard var row = try AssetRow.fetchOne(db, key: id), row.present, !row.confirmedTrash else { throw StateError.unavailable }
             if action == .none { return }
@@ -163,10 +164,16 @@ final class LibraryDatabase {
             if let catalog {
                 oldSkip = try Int64.fetchOne(db, sql: "SELECT position FROM queue WHERE catalog=? AND assetId=? AND skipped=1", arguments: [catalog,id])
             } else { oldSkip = nil }
+            var nativeOperation:OperationRow?
+            if nativeVerified {
+                guard let nativeOperationID, let operation=try OperationRow.fetchOne(db,key:nativeOperationID),
+                    operation.assetId==id,operation.state=="prepared" else{throw StateError.invalidOperation}
+                nativeOperation=operation
+            }
             let history = HistoryRow(assetId: id, action: action.rawValue, oldDecision: row.decision,
                     oldFavorite: row.localFavorite, oldNativeFavorite: row.nativeFavorite,
                     oldTrashPrior: row.trashPrior, catalog: catalog, oldSkipPosition: oldSkip,
-                    native: nativeVerified, eventTime: Int64(Date().timeIntervalSince1970))
+                    native: nativeVerified, nativeOperationID:nativeOperationID, eventTime: Int64(Date().timeIntervalSince1970))
             try history.insert(db)
             switch action {
             case .none: return
@@ -189,6 +196,11 @@ final class LibraryDatabase {
                 old.sorted = true
                 old.albumAssigned = old.albumAssigned || action == .album
                 try old.save(db)
+            }
+            if var nativeOperation {
+                nativeOperation.state="confirmed"
+                try nativeOperation.save(db)
+                if let undoData{try db.execute(sql:"UPDATE operations SET prior=? WHERE id=?",arguments:[undoData,nativeOperation.id])}
             }
         }
     }
@@ -213,7 +225,7 @@ final class LibraryDatabase {
             }
             var old = try LifetimeRow.fetchOne(db, key: assetID) ?? LifetimeRow(assetId:assetID,kind:row.kind)
             old.sorted = true
-            if !old.trashed { old.trashBytes = row.bytes }
+            if !old.trashed || old.trashBytes == nil { old.trashBytes = row.bytes }
             old.trashed = true
             try old.save(db)
             row.present = false; row.confirmedTrash = true; row.decision = Decision.unsorted.rawValue; row.trashPrior = nil
@@ -238,6 +250,20 @@ final class LibraryDatabase {
             }
             h.undone = true
             try h.save(db)
+        }
+    }
+    func finishNativeUndo(_ historyID:Int64,verifiedFavorite:Bool?=nil,verifiedAlbum:Bool=false)throws{
+        try queue.write{db in
+            guard var h=try HistoryRow.fetchOne(db,sql:"SELECT * FROM history WHERE undone=0 ORDER BY id DESC LIMIT 1"),
+                  h.id==historyID,h.native,let operationID=h.nativeOperationID,
+                  let operation=try OperationRow.fetchOne(db,key:operationID),operation.state=="confirmed",
+                  var current=try AssetRow.fetchOne(db,key:h.assetId),current.present,!current.confirmedTrash else{throw StateError.staleHistory}
+            if h.action==SortAction.favorite.rawValue{guard verifiedFavorite==h.oldNativeFavorite else{throw StateError.nativeConfirmationRequired}}
+            else if h.action==SortAction.album.rawValue{guard verifiedAlbum else{throw StateError.nativeConfirmationRequired}}
+            else{throw StateError.invalidOperation}
+            current.decision=h.oldDecision;current.nativeFavorite=verifiedFavorite ?? current.nativeFavorite
+            current.localFavorite=h.oldFavorite;current.trashPrior=h.oldTrashPrior
+            try current.save(db);h.undone=true;try h.save(db)
         }
     }
     func resetSorting(_ ids: Set<String>) throws {

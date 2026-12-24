@@ -1,0 +1,122 @@
+name: Native verification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-verification-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  android:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: SDK
+        shell: pwsh
+        run: |
+          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "platforms;android-35" "build-tools;35.0.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native Android application
+        working-directory: android
+        shell: pwsh
+        run: |
+          gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Sign and verify APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($variable in @('ANDROID_KEYSTORE_BASE64','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($variable))) { throw "Required production signing configuration is missing: $variable" }
+          }
+          $key = Join-Path $env:RUNNER_TEMP 'production-signing.jks'
+          try {
+            [IO.File]::WriteAllBytes($key,[Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+            $tools = "$env:ANDROID_HOME\build-tools\35.0.0"
+            New-Item -ItemType Directory -Force artifacts | Out-Null
+            & "$tools\zipalign.exe" -f -p 4 android\app\build\outputs\apk\release\app-release-unsigned.apk artifacts\aligned.apk
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$tools\apksigner.bat" sign --ks $key --ks-key-alias $env:ANDROID_KEY_ALIAS --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out artifacts\SwipeMyMedia-android.apk artifacts\aligned.apk
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $cert = & "$tools\apksigner.bat" verify --verbose --print-certs artifacts\SwipeMyMedia-android.apk
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($env:ANDROID_CERT_SHA256) {
+              $expected = $env:ANDROID_CERT_SHA256.Replace(':','').ToLowerInvariant()
+              $actual = ($cert | Select-String 'Signer #1 certificate SHA-256 digest: (.*)').Matches[0].Groups[1].Value.Trim().Replace(':','').ToLowerInvariant()
+              if ($actual -ne $expected) { throw 'Signing certificate continuity check failed' }
+            }
+            Remove-Item artifacts\aligned.apk
+            git rev-parse HEAD | Set-Content artifacts\android-sha.txt
+            git rev-parse 'HEAD^{tree}' | Set-Content artifacts\android-tree.txt
+          } finally {
+            Remove-Item -Force $key -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-verified
+          path: artifacts/
+          retention-days: 1
+          if-no-files-found: error
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version | grep 'Xcode 26.3'
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Generate project
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -resolvePackageDependencies -project SwipeMyMedia.xcodeproj -scheme SwipeMyMedia
+      - name: Native tests
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
+          xcodebuild test -project SwipeMyMedia.xcodeproj -scheme SwipeMyMedia -destination "id=$SIM" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+      - name: Build unsigned application
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild build -project SwipeMyMedia.xcodeproj -scheme SwipeMyMedia -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" ../artifacts
+          cp -R "$RUNNER_TEMP/derived/Build/Products/Release-iphoneos/SwipeMyMedia.app" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qr "${GITHUB_WORKSPACE}/artifacts/SwipeMyMedia-ios.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+          git rev-parse HEAD > artifacts/ios-sha.txt
+          git rev-parse 'HEAD^{tree}' > artifacts/ios-tree.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-verified
+          path: artifacts/
+          retention-days: 1
+          if-no-files-found: error
+  shared:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Shared contract and metadata tests
+        run: python -m unittest discover -s scripts/tests -v

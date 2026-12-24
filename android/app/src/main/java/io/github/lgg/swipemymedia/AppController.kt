@@ -40,6 +40,10 @@ class AppController(application: Application) : AndroidViewModel(application) {
     var skippedIDs by mutableStateOf<List<String>>(emptyList()); private set
     var passSkipped by mutableStateOf(false); private set
     var busy by mutableStateOf(false); private set
+    var reviewSorted by mutableStateOf<Catalog?>(null)
+    var catalogCompletions by mutableStateOf<List<CatalogCompletionRow>>(emptyList());private set
+    var albumPrefs by mutableStateOf<List<AlbumRow>>(emptyList());private set
+    var nativeAlbums by mutableStateOf<List<String>>(emptyList());private set
     var celebrate by mutableStateOf(false)
     var story by mutableStateOf(false)
     var stopStoryPrompt by mutableStateOf(false)
@@ -65,6 +69,8 @@ class AppController(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { state.dao.observePending().collect { pending=it } }
         viewModelScope.launch { state.dao.observeLifetime().collect { lifetime=it } }
         viewModelScope.launch { state.dao.observeHistory().collect { history=it } }
+        viewModelScope.launch { state.dao.observeCatalogCompletions().collect{catalogCompletions=it} }
+        viewModelScope.launch { state.dao.observeAlbums().collect{albumPrefs=it} }
     }
     fun checkCompletion(credible:Boolean){
         val progress=MediaRules.progress(media,pending.size,scanComplete,credible)
@@ -170,6 +176,16 @@ class AppController(application: Application) : AndroidViewModel(application) {
             finally{busy=false}
         }
     }
+    fun resetSorting(ids:Set<String>){viewModelScope.launch{try{state.resetSorting(ids)}catch(_:Exception){problem=R.string.error_state}}}
+    fun completeCatalog(){
+        val catalog=activeCatalog ?: return
+        if(catalog.assets.isNotEmpty()&&queueIDs.none{id->rows.any{it.id==id&&it.decision==Decision.UNSORTED.name}}){
+            viewModelScope.launch{state.dao.completeCatalog(CatalogCompletionRow(catalog.id,System.currentTimeMillis()))}
+        }
+    }
+    fun clearMarks(){viewModelScope.launch{try{for(row in pending)state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
+    fun loadAlbums(){viewModelScope.launch{try{nativeAlbums=library.albums()}catch(_:Exception){problem=R.string.error_access}}}
+    fun pinAlbum(id:String){viewModelScope.launch{val old=state.dao.album(id)?:AlbumRow(id);state.dao.upsertAlbum(old.copy(pinned=!old.pinned))}}
     fun cancelMark(row:AssetRow){viewModelScope.launch{try{state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
     fun undo(launch: (PendingIntent)->Unit) {
         if(busy)return
@@ -188,6 +204,8 @@ class AppController(application: Application) : AndroidViewModel(application) {
                             launch(library.requestFavorite(row,latest.oldNativeFavorite))
                         }
                         Action.ALBUM.name -> {
+                            val original=requireNotNull(state.dao.getOperation(requireNotNull(latest.nativeOperationId)))
+                            require(original.state=="confirmed" && row.source==original.expected)
                             val ids=prepare(listOf(row),"undoMove",latest.oldSource)
                             nativeRequest=NativeRequest("undoMove",listOf(row),ids,latest.oldSource,latest)
                             launch(library.requestWrite(row))
@@ -261,8 +279,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
                             val value=library.verifiedFavorite(row)
                             if(value==null || value==row.nativeFavorite){state.dao.operation(op.copy(state="failed"));problem=R.string.error_native}
                             else {
-                                state.commit(row.id,Action.FAVORITE,activeCatalog?.id,prefs.favoriteCounts,true,value)
-                                state.dao.operation(op.copy(state="confirmed"))
+                                state.commit(row.id,Action.FAVORITE,activeCatalog?.id,prefs.favoriteCounts,true,value,nativeOperationId=op.id)
                             }
                         }
                         "undoFavorite" -> {
@@ -279,7 +296,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
                         "move" -> {
                             val destination=requireNotNull(request.destination)
                             if(library.moveAfterGrant(row,destination)){
-                                state.commit(row.id,Action.ALBUM,activeCatalog?.id,nativeVerified=true,newSource=destination)
+                                state.commit(row.id,Action.ALBUM,activeCatalog?.id,nativeVerified=true,newSource=destination,nativeOperationId=op.id)
                                 val old=state.dao.album(destination) ?: AlbumRow(destination)
                                 state.dao.upsertAlbum(old.copy(used=System.currentTimeMillis()))
                                 state.dao.operation(op.copy(state="confirmed"))

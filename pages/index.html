@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swipe My Media</title>
+<meta name="description" content="Organize your photo and video library. Native, free and private.">
+<link rel="icon" href="app-icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="install.js" defer></script>
+</head>
+<body>
+<header><a class="brand" href="./"><img src="app-icon.png" alt="" width="44" height="44">Swipe My Media</a><a href="https://github.com/lgg/swipe-my-media">GitHub</a></header>
+<main>
+<section class="hero">
+<img class="icon" src="app-icon.png" width="140" height="140" alt="Swipe My Media">
+<h1>Make room for the<br>memories that matter.</h1>
+<p>Keep, organize and review your photos and videos with a swipe. Your media stays on your device.</p>
+<div class="version" id="version" role="status">Checking current release…</div>
+</section>
+<section class="install" aria-labelledby="install-title">
+<h2 id="install-title">Install Swipe My Media</h2>
+<div class="tabs" role="group" aria-label="Platform">
+<button id="android-tab" type="button" aria-pressed="false">Android</button><button id="ios-tab" type="button" aria-pressed="false">iOS / iPadOS</button>
+</div>
+<div id="android" hidden>
+<p>Android 11 and later</p><a id="obtainium" class="primary" href="obtainium://add/https://github.com/lgg/swipe-my-media">Add in Obtainium</a>
+<a id="apk" class="secondary" hidden>Download APK</a>
+<label for="repo">Repository URL</label><div class="copy"><input id="repo" readonly value="https://github.com/lgg/swipe-my-media"><button data-copy="repo" type="button">Copy</button></div>
+</div>
+<div id="ios" hidden>
+<p>iOS / iPadOS 16 and later. User-side signing is required.</p>
+<a id="livecontainer" class="primary" hidden>Install in LiveContainer</a>
+<div class="button-pair"><a id="altstore" class="secondary" hidden>Add in AltStore Classic</a><a id="sidestore" class="secondary" hidden>Add in SideStore</a></div>
+<a id="ipa" class="secondary" hidden>Download IPA</a>
+<label for="source">Source URL</label><div class="copy"><input id="source" readonly value="https://lgg.github.io/swipe-my-media/source.json"><button data-copy="source" type="button">Copy</button></div>
+<p class="note">If a client cannot open the install link, copy the URL or download the IPA and import it in your installer. Container and signing compatibility depends on your device and configuration.</p>
+</div>
+<a id="checksums" class="subtle" hidden>SHA-256 checksums</a>
+<noscript><p>Download the latest verified build from <a href="https://github.com/lgg/swipe-my-media/releases">GitHub Releases</a>.</p></noscript>
+</section>
+<section class="values"><article><h3>Private by design</h3><p>Local processing, no advertising or account requirement.</p></article><article><h3>Stay in control</h3><p>Review marked media before using system trash.</p></article><article><h3>Made for your device</h3><p>Independent native apps for iOS and Android.</p></article></section>
+</main>
+<footer><span>Created by LGG</span><a href="https://github.com/lgg/swipe-my-media/blob/master/docs/PRIVACY.md">Privacy</a><a href="https://github.com/lgg/swipe-my-media/blob/master/LICENSE">License</a></footer>
+</body></html>

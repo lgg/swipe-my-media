@@ -170,8 +170,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                     let op=OperationRow(id:UUID().uuidString,assetId:row.id,kind:"favorite",expected:String(value),prior:String(row.nativeFavorite),created:Int64(Date().timeIntervalSince1970))
                     try store.prepare(op)
                     try await photos.setFavorite(row.id,value:value)
-                    try store.commit(row.id,action:action,catalog:active?.id,favoriteCounts:preferences.favoriteCounts,nativeVerified:true,newNativeFavorite:value)
-                    try store.queue.write{db in try db.execute(sql:"UPDATE operations SET state='confirmed' WHERE id=?",arguments:[op.id])}
+                    try store.commit(row.id,action:action,catalog:active?.id,favoriteCounts:preferences.favoriteCounts,nativeVerified:true,newNativeFavorite:value,nativeOperationID:op.id)
                 }else{try store.commit(row.id,action:action,catalog:active?.id,favoriteCounts:preferences.favoriteCounts)}
                 if action == .skip{
                     skipped=MediaRules.skip(skipped,row.id);queueIDs=queueIDs.filter{$0 != row.id}+[row.id];reviewPass=false
@@ -189,9 +188,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 let op=OperationRow(id:UUID().uuidString,assetId:row.id,kind:"album",expected:ids.sorted().joined(separator:"\n"),prior:"",created:Int64(Date().timeIntervalSince1970))
                 try store.prepare(op)
                 let added=try await photos.add(row.id,to:ids)
-                try store.commit(row.id,action:.album,catalog:active?.id,nativeVerified:true)
+                try store.commit(row.id,action:.album,catalog:active?.id,nativeVerified:true,nativeOperationID:op.id,undoData:added.sorted().joined(separator:"\n"))
                 try store.queue.write{db in
-                    try db.execute(sql:"UPDATE operations SET state='confirmed',prior=? WHERE id=?",arguments:[added.sorted().joined(separator:"\n"),op.id])
                     for id in ids {try db.execute(sql:"INSERT INTO albums(id,pinned,used) VALUES (?,0,?) ON CONFLICT(id) DO UPDATE SET used=excluded.used",arguments:[id,Int64(Date().timeIntervalSince1970)])}
                 }
             }catch{problem=L("error_native")}
@@ -234,13 +232,16 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             do{
                 guard let h=history.first(where:{!$0.undone}),let id=h.id else{return}
                 if h.native {
-                    guard h.action==SortAction.favorite.rawValue else {throw StateError.nativeConfirmationRequired}
-                    guard photos.asset(h.assetId)?.isFavorite == !h.oldNativeFavorite else{throw StateError.staleHistory}
-                    try await photos.setFavorite(h.assetId,value:h.oldNativeFavorite)
-                    try store.queue.write { db in
-                        try db.execute(sql:"UPDATE assets SET decision=?, nativeFavorite=?,localFavorite=?,trashPrior=? WHERE id=? AND present=1 AND confirmedTrash=0",arguments:[h.oldDecision,h.oldNativeFavorite,h.oldFavorite,h.oldTrashPrior,h.assetId])
-                        try db.execute(sql:"UPDATE history SET undone=1 WHERE id=?",arguments:[id])
-                    }
+                    if h.action==SortAction.favorite.rawValue{
+                        guard photos.asset(h.assetId)?.isFavorite == !h.oldNativeFavorite else{throw StateError.staleHistory}
+                        try await photos.setFavorite(h.assetId,value:h.oldNativeFavorite)
+                        try store.finishNativeUndo(id,verifiedFavorite:h.oldNativeFavorite)
+                    }else if h.action==SortAction.album.rawValue{
+                        guard let operationID=h.nativeOperationID,let operation=try store.queue.read({db in try OperationRow.fetchOne(db,key:operationID)}),operation.state=="confirmed" else{throw StateError.invalidOperation}
+                        let additions=Set(operation.prior.split(separator:"\n").map(String.init))
+                        try await photos.remove(h.assetId,from:additions)
+                        try store.finishNativeUndo(id,verifiedAlbum:true)
+                    }else{throw StateError.nativeConfirmationRequired}
                 }else{try store.undoLocal(id)}
                 if h.catalog==active?.id{
                     queueIDs=[h.assetId]+queueIDs.filter{$0 != h.assetId}

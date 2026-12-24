@@ -33,6 +33,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     var category by remember{mutableIntStateOf(R.string.general)}
     var search by remember{mutableStateOf("")}
     var confirmReset by remember{mutableStateOf(false)}
+    var confirmSorting by remember{mutableStateOf(false)}
     val categories=listOf(R.string.general,R.string.appearance,R.string.sorting,R.string.playback,R.string.album_favorites,R.string.achievements,R.string.notifications,R.string.help_data)
     val settings=mutableListOf<Setting>()
     fun add(id:Int,group:Int,content:@Composable()->Unit){settings.add(Setting(id,group,content))}
@@ -104,6 +105,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     add(R.string.wizard,R.string.help_data){OutlinedButton(wizard){Text(stringResource(R.string.wizard))}}
     add(R.string.reset_gestures,R.string.help_data){OutlinedButton({c.settings{it.copy(bindings=MediaRules.defaultBindings)}}){Text(stringResource(R.string.reset_gestures))}}
     add(R.string.reset_navigation,R.string.help_data){OutlinedButton({c.settings{it.copy(bottomNavigation=true,sections=Preferences().sections)}}){Text(stringResource(R.string.reset_navigation))}}
+    add(R.string.reset_sorting,R.string.help_data){OutlinedButton({confirmSorting=true}){Text(stringResource(R.string.reset_sorting))}}
     add(R.string.reset_settings,R.string.help_data){OutlinedButton({confirmReset=true}){Text(stringResource(R.string.reset_settings))}}
     add(R.string.about,R.string.help_data){Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.fillMaxWidth()){
         Image(androidx.compose.ui.res.painterResource(R.drawable.app_icon),stringResource(R.string.app_name),Modifier.size(72.dp))
@@ -116,6 +118,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         val visible=if(search.isBlank())settings.filter{it.group==category}else settings.filter{context.getString(it.id).contains(search,true)||context.getString(it.group).contains(search,true)}
         LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(visible,key={it.id}){row->row.item()}}
     }
+    if(confirmSorting)AlertDialog(onDismissRequest={confirmSorting=false},text={Text(stringResource(R.string.sorting_reset_prompt))},confirmButton={TextButton({confirmSorting=false;c.resetSorting(c.media.map{it.id}.toSet())}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmSorting=false}){Text(stringResource(R.string.cancel))}})
     if(confirmReset)AlertDialog(onDismissRequest={confirmReset=false},text={Text(stringResource(R.string.settings_reset_prompt))},confirmButton={TextButton({c.settings{Preferences(onboarded=true)};confirmReset=false}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmReset=false}){Text(stringResource(R.string.cancel))}})
 }
 @Composable fun Wizard(c:AppController,requestAccess:()->Unit,finish:()->Unit){
