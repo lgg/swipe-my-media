@@ -58,7 +58,7 @@ object StoryImage{
         if(variant==1){paint.color=AColor.rgb(24,24,27);canvas.drawRoundRect(90f,730f,990f,1800f,54f,54f,paint)}
         text(java.text.NumberFormat.getIntegerInstance().format(rows.count{it.sorted}),970f,140f,emerald.takeIf{variant!=1&&variant!=2}?:statColor,true)
         text(context.getString(R.string.sorted),1050f,44f,statColor)
-        text(bytesText(rows.filter{it.trashed}.sumOf{it.trashBytes?:0}) ?: context.getString(R.string.unknown_size),1280f,116f,statColor,true)
+        text(bytesText(knownVolume(rows)) ?: context.getString(R.string.unknown_size),1280f,116f,statColor,true)
         text(context.getString(R.string.sent_to_trash),1360f,44f,statColor)
         val photos=rows.count{it.trashed&&(it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name)}
         val videos=rows.count{it.trashed&&(it.kind==Kind.VIDEO.name||it.kind==Kind.SCREEN_RECORDING.name)}

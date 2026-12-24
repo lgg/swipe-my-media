@@ -6,13 +6,14 @@ struct SettingsView:View {
     @State var category="general"
     @State var query=""
     @State var reset=false
+    @State var resetSorting=false
     @Environment(\.openURL) var openURL
     let categories=["general","appearance","sorting","playback","album_favorites","achievements","notifications","help_data"]
     private func binding<T>(_ path:WritableKeyPath<Preferences,T>)->Binding<T> {
         Binding(get:{model.preferences[keyPath:path]},set:{value in model.update{$0[keyPath:path]=value}})
     }
     private func include(_ id:String,_ group:String)->Bool{
-        query.isEmpty ? category==group : L(id).localizedCaseInsensitiveContains(query)||L(group).localizedCaseInsensitiveContains(query)
+        query.isEmpty ? category==group : query.split(separator:" ").allSatisfy{word in (L(id)+" "+L(group)+" "+L("keywords_"+id)).localizedCaseInsensitiveContains(String(word))}
     }
     @ViewBuilder private func toggle(_ id:String,_ group:String,_ key:WritableKeyPath<Preferences,Bool>)->some View {
         if include(id,group){Toggle(L(id),isOn:binding(key)).tint(Color(rgb:model.preferences.accent))}
@@ -90,6 +91,7 @@ struct SettingsView:View {
                     if include("wizard","help_data"){Button(L("wizard"),action:wizard)}
                     if include("reset_gestures","help_data"){Button(L("reset_gestures")){model.update{$0.bindings=MediaRules.defaultBindings}}}
                     if include("reset_navigation","help_data"){Button(L("reset_navigation")){model.update{$0.sections=Preferences().sections;$0.bottomNavigation=true}}}
+                    if include("reset_sorting","help_data"){Button(L("reset_sorting")){resetSorting=true}}
                     if include("reset_settings","help_data"){Button(L("reset_settings")){reset=true}}
                     if include("about","help_data"){
                         VStack(spacing:8){
@@ -102,6 +104,7 @@ struct SettingsView:View {
                 }.padding(.vertical,8)
             }
         }.padding(12)
+        .alert(L("sorting_reset_prompt"),isPresented:$resetSorting){Button(L("reset"),role:.destructive){model.resetSorting(Set(model.eligible.map(\.id)))};Button(L("cancel"),role:.cancel){}}
         .alert(L("settings_reset_prompt"),isPresented:$reset){Button(L("reset"),role:.destructive){model.update{$0=Preferences();$0.onboarded=true}};Button(L("cancel"),role:.cancel){}}
     }
 }

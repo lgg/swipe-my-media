@@ -15,9 +15,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
-data class Source(val relativePath: String = "DCIM/", val recursive: Boolean = true) {
+data class Source(val relativePath: String = "DCIM/", val recursive: Boolean = true, val volume: String? = "external_primary") {
     init { require(relativePath.isNotEmpty() && relativePath.endsWith("/") && !relativePath.startsWith("/") && relativePath.split('/').none { it==".." || it=="." }) }
     fun contains(path: String) = if (recursive) path.startsWith(relativePath) else path == relativePath
+    fun contains(row:AssetRow)=(volume==null||row.id.substringBefore(':')==volume)&&contains(row.source)
 }
 
 class MediaStoreLibrary(private val context: Context) {
@@ -28,7 +29,7 @@ class MediaStoreLibrary(private val context: Context) {
         var processed=0
         val projection = arrayOf(MC._ID, MC.RELATIVE_PATH, MC.DISPLAY_NAME, MC.MIME_TYPE, MC.DATE_TAKEN, MC.DATE_ADDED,
             MC.SIZE, MC.DATE_MODIFIED, MC.IS_FAVORITE, MediaStore.Files.FileColumns.MEDIA_TYPE)
-        for (volume in MediaStore.getExternalVolumeNames(context).sorted()) {
+        for (volume in MediaStore.getExternalVolumeNames(context).filter { source.volume==null||it==source.volume }.sorted()) {
             val uri = MediaStore.Files.getContentUri(volume)
             // Escape the LIKE wildcard metacharacters, including a literal backslash.
             val escaped = source.relativePath.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")
@@ -68,10 +69,10 @@ class MediaStoreLibrary(private val context: Context) {
         processed
     }
 
-    suspend fun albums():List<String> = withContext(Dispatchers.IO){
+    suspend fun albums(selectedVolume:String):List<String> = withContext(Dispatchers.IO){
         val directories=linkedSetOf<String>()
         val kind=MediaStore.Files.FileColumns.MEDIA_TYPE
-        for(volume in MediaStore.getExternalVolumeNames(context)){
+        for(volume in MediaStore.getExternalVolumeNames(context).filter{it==selectedVolume}){
             resolver.query(MediaStore.Files.getContentUri(volume),arrayOf(MC.RELATIVE_PATH),
                 "($kind = ? OR $kind = ?) AND ${MC.IS_TRASHED}=0 AND ${MC.IS_PENDING}=0",
                 arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()),null)?.use{cursor->

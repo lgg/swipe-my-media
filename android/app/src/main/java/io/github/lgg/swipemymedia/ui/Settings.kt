@@ -32,6 +32,8 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     val context=LocalContext.current
     var category by remember{mutableIntStateOf(R.string.general)}
     var search by remember{mutableStateOf("")}
+    var target by remember{mutableStateOf<Int?>(null)}
+    val listState=rememberLazyListState()
     var confirmReset by remember{mutableStateOf(false)}
     var confirmSorting by remember{mutableStateOf(false)}
     val categories=listOf(R.string.general,R.string.appearance,R.string.sorting,R.string.playback,R.string.album_favorites,R.string.achievements,R.string.notifications,R.string.help_data)
@@ -39,7 +41,10 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     fun add(id:Int,group:Int,content:@Composable()->Unit){settings.add(Setting(id,group,content))}
     fun toggle(id:Int,group:Int,value:Boolean,update:(Preferences,Boolean)->Preferences){add(id,group){Toggle(id,value){next->c.settings{update(it,next)}}}}
     add(R.string.access,R.string.general){OutlinedButton(requestAccess){Text(stringResource(R.string.grant_access))}}
-    add(R.string.source,R.string.general){OutlinedButton(chooseDirectory){Text(p.source)}}
+    add(R.string.source,R.string.general){Column{
+        Choice(stringResource(R.string.source),p.rememberedSources,p.sourceVolume+":"+p.source,{it.substringAfter(':')}){value->c.settings{it.copy(sourceVolume=value.substringBefore(':'),source=value.substringAfter(':'))}}
+        OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))}
+    }}
     toggle(R.string.recursive,R.string.general,p.recursive){a,b->a.copy(recursive=b)}
     add(R.string.date_format,R.string.general){Choice(stringResource(R.string.date_format),listOf("automatic","yyyy-MM-dd","dd.MM.yyyy","MM/dd/yyyy"),p.dateFormat,{it}){c.settings{a->a.copy(dateFormat=it)}}}
     add(R.string.time_format,R.string.general){Choice(stringResource(R.string.time_format),listOf("automatic","12","24"),p.timeFormat,{it}){c.settings{a->a.copy(timeFormat=it)}}}
@@ -115,8 +120,22 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     Column(Modifier.fillMaxSize().padding(12.dp)){
         OutlinedTextField(search,{search=it},label={Text(stringResource(R.string.search_settings))},modifier=Modifier.fillMaxWidth(),singleLine=true)
         LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(categories){id->FilterChip(selected=category==id,onClick={category=id;search=""},label={Text(stringResource(id))})}}
-        val visible=if(search.isBlank())settings.filter{it.group==category}else settings.filter{context.getString(it.id).contains(search,true)||context.getString(it.group).contains(search,true)}
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(visible,key={it.id}){row->row.item()}}
+        val visible=settings.filter{it.group==category}
+        fun matches(row:Setting):Boolean{
+            val entry=context.resources.getResourceEntryName(row.id)
+            val res=context.resources.getIdentifier("keywords_"+entry,"string",context.packageName)
+            val keywords=if(res!=0)context.getString(res)else ""
+            val haystack=(context.getString(row.id)+" "+context.getString(row.group)+" "+keywords).lowercase(java.util.Locale.getDefault())
+            return search.trim().lowercase(java.util.Locale.getDefault()).split(Regex("\\s+")).all{haystack.contains(it)}
+        }
+        LaunchedEffect(target,category){val index=visible.indexOfFirst{it.id==target};if(index>=0){listState.animateScrollToItem(index);kotlinx.coroutines.delay(1800);target=null}}
+        LazyColumn(state=listState,verticalArrangement=Arrangement.spacedBy(8.dp)){
+            if(search.isNotBlank())items(settings.filter(::matches),key={it.id}){row->
+                TextButton({category=row.group;target=row.id;search=""}){Column{Text(context.getString(row.id));Text(context.getString(row.group),style=MaterialTheme.typography.bodySmall)}}
+            }else items(visible,key={it.id}){row->
+                Box(Modifier.fillMaxWidth().background(if(target==row.id)MaterialTheme.colorScheme.primary.copy(alpha=0.15f)else Color.Transparent)){row.item()}
+            }
+        }
     }
     if(confirmSorting)AlertDialog(onDismissRequest={confirmSorting=false},text={Text(stringResource(R.string.sorting_reset_prompt))},confirmButton={TextButton({confirmSorting=false;c.resetSorting(c.media.map{it.id}.toSet())}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmSorting=false}){Text(stringResource(R.string.cancel))}})
     if(confirmReset)AlertDialog(onDismissRequest={confirmReset=false},text={Text(stringResource(R.string.settings_reset_prompt))},confirmButton={TextButton({c.settings{Preferences(onboarded=true)};confirmReset=false}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmReset=false}){Text(stringResource(R.string.cancel))}})

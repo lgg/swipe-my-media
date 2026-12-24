@@ -50,7 +50,7 @@
     <string name="sent_to_trash">Sent to trash</string>
     <string name="photos">Photos</string>
     <string name="video_count">Videos</string>
-    <string name="volume">Media size sent to trash</string>
+    <string name="volume">Known media size sent to trash</string>
     <string name="album_count">Assigned to albums</string>
     <string name="completed_catalogs">Completed catalogs</string>
     <string name="indexing">Indexing library</string>

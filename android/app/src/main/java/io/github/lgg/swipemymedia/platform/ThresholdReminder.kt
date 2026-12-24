@@ -47,7 +47,7 @@ class ThresholdWorker(context:Context,parameters:WorkerParameters):CoroutineWork
         val db=LibraryDatabase.get(applicationContext).library()
         var unsorted=0
         try{
-            MediaStoreLibrary(applicationContext).enumerate(Source(p.source,p.recursive)){batch,_->
+            MediaStoreLibrary(applicationContext).enumerate(Source(p.source,p.recursive,p.sourceVolume)){batch,_->
                 for(row in batch){
                     val old=db.asset(row.id)
                     if(p.eligibility.permits(row.media(p.systemFavorites))&&(old==null||old.confirmedTrash||old.decision==Decision.UNSORTED.name))unsorted++

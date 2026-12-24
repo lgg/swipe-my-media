@@ -52,8 +52,8 @@ class AppController(application: Application) : AndroidViewModel(application) {
     private var observer:DbObserver?=null
     private var refreshDelay:Job?=null
     private var nativeRequest:NativeRequest?=null
-    val currentSource get()=Source(prefs.source,prefs.recursive)
-    val activeRows get()=rows.filter{currentSource.contains(it.source)}
+    val currentSource get()=Source(prefs.source,prefs.recursive,prefs.sourceVolume)
+    val activeRows get()=rows.filter{currentSource.contains(it)}
     val media get()=MediaRules.eligible(activeRows.map{it.media(prefs.systemFavorites)},prefs.eligibility)
     val scopedMedia get()=MediaRules.eligible(media,prefs.eligibility,scope)
     val catalogs get()=Catalogs.ordered(Catalogs.build(namespace(),scopedMedia,prefs.mode,batches),prefs.catalogOrder)
@@ -63,7 +63,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
             if(!passSkipped && id in skippedIDs) null else known[id]?.takeIf{it.present && it.decision==Decision.UNSORTED.name}
         }
     }
-    private fun namespace()="${prefs.source}:${prefs.recursive}:${scope.name}:${prefs.batchSize}"
+    private fun namespace()="${prefs.sourceVolume}:${prefs.source}:${prefs.recursive}:${scope.name}:${prefs.batchSize}"
     init {
         viewModelScope.launch { state.dao.observeAssets().collect { rows=it; updateBatches() } }
         viewModelScope.launch { state.dao.observePending().collect { pending=it } }
@@ -74,7 +74,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
     }
     fun checkCompletion(credible:Boolean){
         val progress=MediaRules.progress(media,pending.size,scanComplete,credible)
-        if(completion.check(prefs.source,progress,credible&&scanComplete)&&prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}
+        if(completion.check(prefs.sourceVolume+":"+prefs.source,progress,credible&&scanComplete)&&prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}
     }
     fun offerStory(){
         story=true;celebrate=false
@@ -85,7 +85,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
             val next=update(old); preferences.write(next); prefs=next
             if(old.audio!=next.audio) sessionAudio=next.audio
             if(old.notificationEnabled!=next.notificationEnabled||old.notificationThreshold!=next.notificationThreshold||old.notificationFrequencyDays!=next.notificationFrequencyDays||old.notificationMinute!=next.notificationMinute)ReminderSchedule.configure(getApplication(),next)
-            if(old.source!=next.source || old.recursive!=next.recursive) refresh()
+            if(old.source!=next.source || old.sourceVolume!=next.sourceVolume || old.recursive!=next.recursive) refresh()
             viewModelScope.launch { updateBatches() }
         } catch (_:Exception){problem=R.string.error_settings}
     }
@@ -184,7 +184,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
         }
     }
     fun clearMarks(){viewModelScope.launch{try{for(row in pending)state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
-    fun loadAlbums(){viewModelScope.launch{try{nativeAlbums=library.albums()}catch(_:Exception){problem=R.string.error_access}}}
+    fun loadAlbums(){viewModelScope.launch{try{nativeAlbums=library.albums(current?.id?.substringBefore(':')?:prefs.sourceVolume)}catch(_:Exception){problem=R.string.error_access}}}
     fun pinAlbum(id:String){viewModelScope.launch{val old=state.dao.album(id)?:AlbumRow(id);state.dao.upsertAlbum(old.copy(pinned=!old.pinned))}}
     fun cancelMark(row:AssetRow){viewModelScope.launch{try{state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
     fun undo(launch: (PendingIntent)->Unit) {

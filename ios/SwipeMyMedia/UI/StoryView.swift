@@ -24,7 +24,7 @@ enum StoryRenderer{
             let statColor=variant==1 ? soft:foreground
             text(rows.filter(\.sorted).count.formatted(),y:826,height:180,size:140,color:variant==0 ? emerald:statColor,bold:true)
             text(L("sorted"),y:1030,height:78,size:44,color:statColor)
-            text(byteText(rows.compactMap(\.trashBytes).reduce(0,+)),y:1150,height:150,size:116,color:statColor,bold:true)
+            text(byteText(knownVolume(rows)),y:1150,height:150,size:116,color:statColor,bold:true)
             text(L("sent_to_trash"),y:1340,height:78,size:44,color:statColor)
             let photos=rows.filter{$0.trashed&&($0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue)}.count
             let videos=rows.filter{$0.trashed&&($0.kind==MediaKind.video.rawValue||$0.kind==MediaKind.screenRecording.rawValue)}.count

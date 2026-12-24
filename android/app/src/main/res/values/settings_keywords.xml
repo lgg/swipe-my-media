@@ -1,0 +1,37 @@
+<resources>
+    <string name="keywords_include_videos">movies clips video eligibility</string>
+    <string name="keywords_include_screenshots">captures screenshots filtering</string>
+    <string name="keywords_include_recordings">screen capture recording clips</string>
+    <string name="keywords_system_favorites">likes stars sync favorite gallery</string>
+    <string name="keywords_favorite_counts">favorite keep sorted advance</string>
+    <string name="keywords_show_size">bytes filesize storage</string>
+    <string name="keywords_show_date">created timestamp metadata</string>
+    <string name="keywords_show_filename">metadata file name</string>
+    <string name="keywords_show_progress">counter progress indicator</string>
+    <string name="keywords_quick_albums">shortcuts album picker</string>
+    <string name="keywords_reset_sorting">unsorted restart progress reset</string>
+    <string name="keywords_reset_settings">restore default preferences</string>
+    <string name="keywords_source">directory folder device storage</string>
+    <string name="keywords_recursive">nested subfolders recursion</string>
+    <string name="keywords_theme">dark light amoled system appearance</string>
+    <string name="keywords_accent">color colour palette</string>
+    <string name="keywords_notification_enabled">reminders alerts threshold background</string>
+    <string name="keywords_preferred_time">schedule local clock</string>
+    <string name="keywords_notification_threshold">unsorted count threshold</string>
+    <string name="keywords_frequency">period days interval</string>
+    <string name="keywords_congratulations">celebration completion full library</string>
+    <string name="keywords_story_offer">share export image story</string>
+    <string name="keywords_audio">mute unmute sound</string>
+    <string name="keywords_autoplay">play automatically</string>
+    <string name="keywords_loop">repeat playback</string>
+    <string name="keywords_always_scrubber">seek timeline progress video</string>
+    <string name="keywords_auto_advance">end next video skip</string>
+    <string name="keywords_sensitivity">gesture threshold swipe strength</string>
+    <string name="keywords_bottom_nav">navigation tabs hide toolbar</string>
+    <string name="keywords_wizard">onboarding configuration setup</string>
+    <string name="keywords_batch_size">group count batch N</string>
+    <string name="keywords_catalog_order">groups sorting sequence order</string>
+    <string name="keywords_asset_order">media queue sorting order</string>
+    <string name="keywords_date_format">date locale format year month day</string>
+    <string name="keywords_time_format">12 hour 24 hour clock</string>
+</resources>

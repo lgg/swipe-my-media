@@ -64,6 +64,10 @@ fun Mode.label()=when(this){Mode.MONTH->R.string.month;Mode.SIZE->R.string.size;
 fun Order.label()=when(this){Order.OLDEST->R.string.oldest;Order.NEWEST->R.string.newest;Order.LARGEST->R.string.largest;Order.SMALLEST->R.string.smallest;Order.RANDOM->R.string.random}
 fun CatalogOrder.label()=when(this){CatalogOrder.OLDEST->R.string.oldest;CatalogOrder.NEWEST->R.string.newest;CatalogOrder.LARGEST->R.string.largest;CatalogOrder.SMALLEST->R.string.smallest;CatalogOrder.FEWEST->R.string.fewest;CatalogOrder.MOST->R.string.most;CatalogOrder.RANDOM->R.string.random}
 @Composable fun SmallIcon(mark:Mark,label:Int,enabled:Boolean=true,click:()->Unit){IconButton(onClick=click,enabled=enabled){AppIcon(mark,stringResource(label),color=if(enabled)LocalContentColor.current else Color.Gray)}}
+fun knownVolume(rows:List<io.github.lgg.swipemymedia.data.LifetimeRow>):Long? {
+    val trashed=rows.filter{it.trashed}
+    return if(trashed.isNotEmpty()&&trashed.none{it.trashBytes!=null})null else trashed.sumOf{it.trashBytes?:0}
+}
 fun bytesText(value:Long?):String?=value?.let{
     val scales=listOf("B","KB","MB","GB","TB")
     var n=it.toDouble();var idx=0
@@ -158,11 +162,11 @@ fun bytesText(value:Long?):String?=value?.let{
         }
         Row(Modifier.fillMaxWidth().padding(vertical=10.dp)){
             Metric(c.lifetime.count{it.sorted}.toString(),stringResource(R.string.sorted),Modifier.weight(1f))
-            Metric(c.lifetime.count{it.trashed}.toString()+" / "+(bytesText(c.lifetime.filter{it.trashed}.sumOf{it.trashBytes?:0})?:stringResource(R.string.unknown_size)),stringResource(R.string.sent_to_trash),Modifier.weight(1f))
+            Metric(c.lifetime.count{it.trashed}.toString()+" / "+(bytesText(knownVolume(c.lifetime))?:stringResource(R.string.unknown_size)),stringResource(R.string.sent_to_trash),Modifier.weight(1f))
         }
         if(c.syncing)Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text(stringResource(R.string.indexed_count,c.indexed))}
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            OutlinedButton(onClick={c.start(Catalog("${c.prefs.source}:${c.scope.name}/shuffle","shuffle",c.scopedMedia),true)},modifier=Modifier.weight(1f)){AppIcon(Mark.SHUFFLE,stringResource(R.string.shuffle));Text(stringResource(R.string.shuffle),modifier=Modifier.padding(start=5.dp))}
+            OutlinedButton(onClick={c.start(Catalog("${c.prefs.sourceVolume}:${c.prefs.source}:${c.scope.name}/shuffle","shuffle",c.scopedMedia),true)},modifier=Modifier.weight(1f)){AppIcon(Mark.SHUFFLE,stringResource(R.string.shuffle));Text(stringResource(R.string.shuffle),modifier=Modifier.padding(start=5.dp))}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedButton(onClick={analysis(false)},modifier=Modifier.weight(1f)){AppIcon(Mark.SERIES,stringResource(R.string.series));Text(stringResource(R.string.series))}
@@ -256,7 +260,7 @@ fun bytesText(value:Long?):String?=value?.let{
                             dx=0f;dy=0f
                         },onDragCancel={dx=0f;dy=0f}){change,amount->change.consume();dx+=amount.x;dy+=amount.y}
                     }){
-                    MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio})
+                    MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio}){if(c.prefs.autoAdvance)c.localAction(Action.SKIP)}
                 }
                 if(abs(dx)+abs(dy)>18){val action=c.prefs.bindings.getValue(direction());AppIcon(action.icon(),stringResource(action.label()),Modifier.align(Alignment.TopCenter).padding(16.dp).size(54.dp),action.tint())}
             }
@@ -267,22 +271,52 @@ fun bytesText(value:Long?):String?=value?.let{
     }
     if(chooseAlbum&&row!=null)AlbumPicker(c,row,{chooseAlbum=false},{dest->chooseAlbum=false;c.prepareMove(row,dest,native)})
 }
-@Composable fun MediaView(row:AssetRow,p:Preferences,audio:Boolean,toggleAudio:()->Unit){
+@Composable fun MediaView(row:AssetRow,p:Preferences,audio:Boolean,toggleAudio:()->Unit,end:()->Unit={}){
     val context=LocalContext.current
     val video=row.kind==Kind.VIDEO.name||row.kind==Kind.SCREEN_RECORDING.name
     if(video){
         val player=remember(row.id){ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(Uri.parse(row.uri)));prepare();playWhenReady=p.autoplay}}
-        DisposableEffect(player){onDispose{player.release()}}
-        LaunchedEffect(audio,p.loop){player.volume=if(audio)1f else 0f;player.repeatMode=if(p.loop)Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF}
+        var showControls by remember(row.id){mutableStateOf(p.alwaysScrubber)}
+        var playing by remember(row.id){mutableStateOf(player.isPlaying)}
+        var position by remember(row.id){mutableLongStateOf(0)}
+        var duration by remember(row.id){mutableLongStateOf(0)}
+        val currentEnd by rememberUpdatedState(end)
+        val currentPrefs by rememberUpdatedState(p)
+        DisposableEffect(player){
+            val listener=object:Player.Listener{
+                override fun onIsPlayingChanged(isPlaying:Boolean){playing=isPlaying}
+                override fun onPlaybackStateChanged(state:Int){
+                    if(state==Player.STATE_ENDED&&currentPrefs.autoAdvance)currentEnd()
+                }
+            }
+            player.addListener(listener)
+            onDispose{player.removeListener(listener);player.release()}
+        }
+        LaunchedEffect(player){while(true){position=player.currentPosition;duration=player.duration.coerceAtLeast(0);kotlinx.coroutines.delay(250)}}
+        LaunchedEffect(audio,p.loop,p.autoAdvance){player.volume=if(audio)1f else 0f;player.repeatMode=if(p.loop&&!p.autoAdvance)Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF}
         Box(Modifier.fillMaxSize()){
-            AndroidView(factory={PlayerView(it).apply{useController=false;this.player=player}},modifier=Modifier.fillMaxSize(),update={it.player=player})
-            Box(Modifier.align(Alignment.BottomEnd)){SmallIcon(if(audio)Mark.SOUND else Mark.MUTE,if(audio)R.string.mute else R.string.unmute){toggleAudio()}}
+            AndroidView(factory={PlayerView(it).apply{useController=false;this.player=player;setOnClickListener{showControls=!showControls}}},modifier=Modifier.fillMaxSize(),update={it.player=player})
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()){
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                    if(showControls||p.alwaysScrubber)SmallIcon(if(playing)Mark.PAUSE else Mark.PLAY,if(playing)R.string.pause else R.string.play){if(playing)player.pause()else player.play()}
+                    SmallIcon(if(audio)Mark.SOUND else Mark.MUTE,if(audio)R.string.mute else R.string.unmute){toggleAudio()}
+                }
+                if((showControls||p.alwaysScrubber)&&duration>0)Slider(value=(position.toFloat()/duration).coerceIn(0f,1f),onValueChange={player.seekTo((duration*it).toLong());position=(duration*it).toLong()})
+            }
         }
     }else{
-        val image by produceState<Bitmap?>(null,row.uri){
-            value=withContext(Dispatchers.IO){try{context.contentResolver.loadThumbnail(Uri.parse(row.uri),Size(1600,1600),null)}catch(_:Exception){null}}
+        val drawable by produceState<android.graphics.drawable.Drawable?>(null,row.uri){
+            value=withContext(Dispatchers.IO){try{
+                val source=android.graphics.ImageDecoder.createSource(context.contentResolver,Uri.parse(row.uri))
+                android.graphics.ImageDecoder.decodeDrawable(source){decoder,info,_->
+                    val max=maxOf(info.size.width,info.size.height)
+                    if(max>2560){val scale=2560f/max;decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1))}
+                }
+            }catch(_:Exception){null}}
         }
-        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){image?.let{Image(it.asImageBitmap(),row.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)}?:Text(stringResource(R.string.error_access))}
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+            drawable?.let{image->AndroidView(factory={android.widget.ImageView(it).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},modifier=Modifier.fillMaxSize(),update={view->view.setImageDrawable(image);if(image is android.graphics.drawable.AnimatedImageDrawable)image.start()})}?:Text(stringResource(R.string.error_access))
+        }
     }
 }
 @Composable fun AlbumPicker(c:AppController,row:AssetRow,dismiss:()->Unit,select:(String)->Unit){

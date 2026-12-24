@@ -20,6 +20,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     @Published var syncing=false
     @Published var scanComplete=false
     @Published var indexingCount=0
+    @Published var localAvailability:[String:Bool]=[:]
     @Published var indexedTotal=0
     @Published var problem:String?
     @Published var active:Catalog?
@@ -34,6 +35,9 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     @Published var sessionAudio=false
     @Published var batches:[[String]]=[]
     @Published var albums:[NativeAlbum]=[]
+    @Published var reviewSorted:Catalog?
+    @Published var catalogCompletions=0
+    @Published var albumPreferences:[String:AlbumPreference]=[:]
     private var observing=false
     private var scanTask:Task<Void,Never>?
     private var changeTask:Task<Void,Never>?
@@ -60,6 +64,15 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             if let row=map[id],row.present,row.decision==Decision.unsorted.rawValue{return row}
         }
         return nil
+    }
+    func resolveSize(_ row:AssetRow) async {
+        guard let store,preferences.fileSize||preferences.availability else{return}
+        if row.bytes != nil && localAvailability[row.id] != nil{return}
+        do{
+            let size=try await photos.localSize(row.id)
+            try store.queue.write{db in try db.execute(sql:"UPDATE assets SET bytes=? WHERE id=? AND revised IS ?",arguments:[size,row.id,row.revised])}
+            localAvailability[row.id]=true;reload()
+        }catch{localAvailability.removeValue(forKey:row.id)}
     }
     func update(_ change:(inout Preferences)->Void) {
         do{
@@ -96,7 +109,10 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     }
     func reload(){
         guard let store else{return}
-        do{rows=try store.assets();pending=try store.pending();lifetime=try store.lifetime();history=try store.history();try updateBatches();checkCompletion()}
+        do{rows=try store.assets();pending=try store.pending();lifetime=try store.lifetime();history=try store.history()
+            catalogCompletions=try store.queue.read{try Int.fetchOne($0,sql:"SELECT COUNT(*) FROM catalog_completions") ?? 0}
+            albumPreferences=try store.queue.read{db in Dictionary(uniqueKeysWithValues:try AlbumPreference.fetchAll(db,sql:"SELECT * FROM albums").map{($0.id,$0)})}
+            try updateBatches();checkCompletion()}
         catch{problem=L("error_state")}
     }
     func refresh(){
@@ -159,6 +175,14 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         }catch{problem=L("error_state")}
     }
     func exit(){active=nil;queueIDs=[];skipped=[];reviewPass=false}
+    func completeCatalog(){
+        guard let catalog=active,!catalog.assets.isEmpty,let store,queueIDs.allSatisfy({id in !rows.contains{$0.id==id&&$0.decision==Decision.unsorted.rawValue}})else{return}
+        do{try store.queue.write{db in try db.execute(sql:"INSERT OR IGNORE INTO catalog_completions(id,completed) VALUES (?,?)",arguments:[catalog.id,Int64(Date().timeIntervalSince1970)])};reload()}catch{problem=L("error_state")}
+    }
+    func clearMarks(){guard let store else{return};do{for row in pending{try store.cancelMark(row.id)};reload()}catch{problem=L("error_state")}}
+    func resetSorting(_ ids:Set<String>){do{try store?.resetSorting(ids);reload()}catch{problem=L("error_state")}}
+    struct AlbumPreference:Codable,FetchableRecord{let id:String;let pinned:Bool;let used:Int64}
+    func togglePin(_ id:String){guard let store else{return};do{let old=albumPreferences[id];try store.queue.write{db in try db.execute(sql:"INSERT INTO albums(id,pinned,used) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET pinned=excluded.pinned",arguments:[id,!(old?.pinned ?? false),old?.used ?? 0])};reload()}catch{problem=L("error_state")}}
     func action(_ action:SortAction) {
         guard let row=current,let store,!busy,action != .album,action != .none else{return}
         busy=true

@@ -152,6 +152,21 @@ final class PhotoLibrary {
             DispatchQueue.main.async { completion(image,degraded,error) }
         }
     }
+    func localSize(_ id:String) async throws -> Int64{
+        guard let item=asset(id)else{throw PhotoLibraryError.unavailable}
+        let resources=PHAssetResource.assetResources(for:item)
+        guard !resources.isEmpty else{throw PhotoLibraryError.unavailable}
+        var total:Int64=0
+        for resource in resources{
+            try Task.checkCancellation()
+            let size=try await exactDigest(resource:resource).bytes
+            let(sum,overflow)=total.addingReportingOverflow(size)
+            guard !overflow else{throw PhotoLibraryError.operationFailed}
+            total=sum
+        }
+        return total
+    }
+
     // Stream only an individually requested resource. Never allow network for analysis/indexing.
     func exactDigest(resource: PHAssetResource) async throws -> (digest: String, bytes: Int64) {
         try await withCheckedThrowingContinuation { continuation in

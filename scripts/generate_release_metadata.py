@@ -42,7 +42,7 @@ def generate(tag, directory, output, previous=None):
         "subtitle": "Organize your media library with a swipe",
         "localizedDescription": "Free, native media organization with a review queue and local processing.",
         "iconURL": BASE + "app-icon.png", "tintColor": "#26B96A", "category": "photo-video",
-        "versions": [version], "appPermissions": {"entitlements": [], "privacy": []},
+        "versions": [version], "appPermissions": {"entitlements": [], "privacy": [{"name": "NSPhotoLibraryUsageDescription", "usageDescription": info.get("NSPhotoLibraryUsageDescription", "Organize photos and videos you grant access to.")},{"name":"NSPhotoLibraryAddUsageDescription","usageDescription":info.get("NSPhotoLibraryAddUsageDescription","Save the story image you choose to export.")}]},
     }
     if previous and previous.is_file():
         source = json.loads(previous.read_text(encoding="utf-8"))

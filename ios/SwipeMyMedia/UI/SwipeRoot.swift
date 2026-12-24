@@ -1,16 +1,34 @@
 import SwiftUI
 import Photos
 import AVKit
+import PhotosUI
+struct LivePhotoSurface:UIViewRepresentable{
+    let photo:PHLivePhoto
+    func makeUIView(context:Context)->PHLivePhotoView{let view=PHLivePhotoView();view.contentMode = .scaleAspectFit;return view}
+    func updateUIView(_ uiView:PHLivePhotoView,context:Context){if uiView.livePhoto !== photo{uiView.livePhoto=photo;uiView.startPlayback(with:.hint)}}
+}
 
+func knownVolume(_ rows:[LifetimeRow])->Int64?{
+    let trashed=rows.filter(\.trashed)
+    return !trashed.isEmpty && trashed.allSatisfy{$0.trashBytes==nil} ? nil:trashed.compactMap(\.trashBytes).reduce(0,+)
+}
 func byteText(_ bytes:Int64?)->String{
     guard let bytes else{return L("unknown_size")}
     let formatter=ByteCountFormatter();formatter.countStyle = .file
     return formatter.string(fromByteCount:bytes)
 }
 func countText(_ a:Int,_ b:Int)->String{String(format:L("count_total"),a,b)}
+private struct GlassKey:EnvironmentKey{static let defaultValue=false}
+extension EnvironmentValues{var appGlass:Bool{get{self[GlassKey.self]}set{self[GlassKey.self]=newValue}}}
+struct NativeGlass:ViewModifier{
+    @Environment(\.appGlass) var enabled
+    @ViewBuilder func body(content:Content)->some View {
+        if #available(iOS 26.0,*),enabled{content.glassEffect(.regular,in:.capsule)}else{content}
+    }
+}
 struct IconButton:View{
     let mark:Mark;let label:String;let action:()->Void
-    var body:some View{Button(action:action){AppIcon(mark:mark,label:label).frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel(label)}
+    var body:some View{Button(action:action){AppIcon(mark:mark,label:label).frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel(label).modifier(NativeGlass())}
 }
 struct Metric:View{
     let number:String;let label:String
@@ -26,6 +44,7 @@ struct SwipeRoot:View{
         ZStack{
             (colors == .dark ? Color.black:Color(rgb:0xFAFAFA)).ignoresSafeArea()
             if !model.preferences.onboarded || wizard{SetupView(model:model){model.update{$0.onboarded=true};wizard=false}}
+            else if let catalog=model.reviewSorted{SortedReview(model:model,catalog:catalog)}
             else if model.active != nil{Viewer(model:model)}
             else{
                 VStack(spacing:0){
@@ -68,6 +87,7 @@ struct SwipeRoot:View{
             Button(L("confirm")){model.update{$0.stories=false};model.stopStoryPrompt=false}
             Button(L("cancel"),role:.cancel){model.stopStoryPrompt=false}
         }
+        .environment(\.appGlass,model.preferences.liquidGlass)
         .foregroundStyle(colors == .dark ? Color(rgb:0xE7E7E7):Color(rgb:0x18181B))
         .alert(L("app_name"),isPresented:Binding(get:{model.problem != nil},set:{if !$0{model.problem=nil}})){
             Button(L("dismiss"),role:.cancel){model.problem=nil}
@@ -89,7 +109,7 @@ struct HomeView:View{
                 HStack{Text(String(format:L("percent"),Int(ratio*100)));Spacer();Text(countText(overall.processed,overall.total))}.font(.caption.monospacedDigit())
                 HStack{
                     Metric(number:model.lifetime.filter(\.sorted).count.formatted(),label:L("sorted"))
-                    Metric(number:model.lifetime.filter(\.trashed).count.formatted()+" / "+byteText(model.lifetime.compactMap(\.trashBytes).reduce(0,+)),label:L("sent_to_trash"))
+                    Metric(number:model.lifetime.filter(\.trashed).count.formatted()+" / "+byteText(knownVolume(model.lifetime)),label:L("sent_to_trash"))
                 }
                 if model.syncing{HStack{ProgressView();Text(String(format:L("indexed_count"),model.indexingCount))}.font(.caption)}
                 if !model.fullAccess{Text(L("limited")).font(.caption).foregroundStyle(.secondary)}
@@ -115,11 +135,12 @@ struct HomeView:View{
                     Menu{ForEach(CatalogOrder.allCases,id:\.self){order in Button(L(order.rawValue)){model.update{$0.catalogOrder=order}}}}label:{Text(L(model.preferences.catalogOrder.rawValue))}
                     IconButton(mark:model.preferences.grid ? .list:.grid,label:L(model.preferences.grid ? "list":"grid")){model.update{$0.grid.toggle()}}
                 }
+                if model.preferences.mode == .size && model.scoped.contains(where:{$0.bytes==nil}){Text(L("size_incomplete")).font(.caption).foregroundStyle(.secondary)}
                 ScrollView{
                     if model.catalogs.isEmpty && !model.syncing{Text(L("no_media")).padding()}
                     LazyVGrid(columns:model.preferences.grid ? [GridItem(.adaptive(minimum:150))]:[GridItem(.flexible())],spacing:8){
                         ForEach(model.catalogs.filter{!model.preferences.hideCompleted || !$0.complete}){catalog in
-                            Button{model.start(catalog)}label:{
+                            Button{if catalog.complete{model.reviewSorted=catalog}else{model.start(catalog)}}label:{
                                 VStack(alignment:.leading,spacing:6){
                                     if model.preferences.grid,let id=catalog.assets.first?.id{PhotoThumbnail(id:id,library:model.photos).frame(height:100).clipped()}
                                     Text(title(catalog)).font(.headline)
@@ -185,12 +206,14 @@ struct Viewer:View{
                 HStack{
                     if model.preferences.creationDate{Text(row.created.map{Date(timeIntervalSince1970:Double($0)/1000).formatted(date:.abbreviated,time:.shortened)} ?? L("unknown_date"))}
                     if model.preferences.fileSize{Text(byteText(row.bytes))}
+                    if model.preferences.availability{Text(L(model.localAvailability[row.id]==true ? "local_available":"availability_unknown"))}
                 }.font(.caption)
                 if model.preferences.filename{Text(row.name).font(.caption)}
                 GeometryReader{geo in
                     ZStack(alignment:.top){
-                        FullPhoto(row:row,model:model)
+                        FullPhoto(row:row,model:model,end:{if model.preferences.autoAdvance{model.action(.skip)}})
                             .id(row.id)
+                            .task(id:row.id){await model.resolveSize(row)}
                             .offset(translation)
                             .rotationEffect(.degrees(reduceMotion ? 0:translation.width/45))
                             .gesture(DragGesture(minimumDistance:16).onChanged{value in translation=value.translation}.onEnded{value in
@@ -216,6 +239,7 @@ struct Viewer:View{
                 Spacer()
             }
         }.padding(12)
+        .onChange(of:model.current?.id){id in if id==nil{model.completeCatalog()}}
         .sheet(isPresented:$albumPicker){AlbumPicker(model:model){ids in albumPicker=false;model.chooseAlbums(ids)}}
     }
     func mapped(_ move:CGSize)->SortAction{
@@ -229,19 +253,22 @@ struct Viewer:View{
 struct FullPhoto:View{
     let row:AssetRow
     @ObservedObject var model:AppModel
+    var end:()->Void={}
     @State var image:UIImage?
     @State var request:PHImageRequestID?
     @State var loading:Double=0
     @State var player:AVPlayer?
     @State var zoom:CGFloat=1
     @State var unavailable=false
+    @State var livePhoto:PHLivePhoto?
     var body:some View{
         ZStack{
             if row.kind == MediaKind.video.rawValue || row.kind == MediaKind.screenRecording.rawValue{
                 if let player{VideoPlayer(player:player).onChange(of:model.sessionAudio){player.isMuted = !$0}}
                 else if unavailable{Text(L("error_access"))}else{ProgressView()}
                 VStack{Spacer();HStack{Spacer();IconButton(mark:model.sessionAudio ? .sound:.mute,label:L(model.sessionAudio ? "mute":"unmute")){model.sessionAudio.toggle()}}}
-            }else if let image{
+            }else if let livePhoto{LivePhotoSurface(photo:livePhoto)}
+            else if let image{
                 Image(uiImage:image).resizable().scaledToFit().scaleEffect(zoom).gesture(MagnificationGesture().onChanged{zoom=max(1,min(4,$0))}).onTapGesture(count:2){zoom=zoom>1 ? 1:2}
             }else if unavailable{Text(L("error_access"))}
             else{ProgressView(value:loading)}
@@ -256,11 +283,19 @@ struct FullPhoto:View{
                         if model.preferences.autoplay{p.play()}
                     }
                 }
+            }else if let asset=model.photos.asset(row.id),asset.mediaSubtypes.contains(.photoLive){
+                let options=PHLivePhotoRequestOptions();options.isNetworkAccessAllowed=true;options.deliveryMode = .highQualityFormat
+                request=model.photos.imageManager.requestLivePhoto(for:asset,targetSize:CGSize(width:2000,height:2000),contentMode:.aspectFit,options:options){photo,info in
+                    DispatchQueue.main.async{if let photo{livePhoto=photo}else if info?[PHImageErrorKey] != nil{unavailable=true}}
+                }
             }else{
                 request=model.photos.image(id:row.id,target:CGSize(width:2000,height:2000),network:true,progress:{loading=$0}){image,degraded,error in
                     if let image{self.image=image};if error != nil && !degraded{unavailable=true}
                 }
             }
+        }.onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)){note in
+            guard let item=player?.currentItem,note.object as? AVPlayerItem === item else{return}
+            if model.preferences.autoAdvance{end()}else if model.preferences.loop{player?.seek(to:.zero);player?.play()}
         }.onDisappear{player?.pause();if let request{model.photos.imageManager.cancelImageRequest(request)}}
     }
 }
@@ -277,10 +312,15 @@ struct AlbumPicker:View{
             HStack{Text(L("album_picker")).font(.headline);Spacer();IconButton(mark:.close,label:L("cancel")){dismiss()}}
             TextField(L("album_search"),text:$query).textFieldStyle(.roundedBorder)
             ScrollView{LazyVGrid(columns:[GridItem(.adaptive(minimum:100))]){
-                ForEach(model.albums.filter{query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)}){album in
+                ForEach(model.albums.filter{query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)}.sorted{a,b in
+                    let x=model.albumPreferences[a.id],y=model.albumPreferences[b.id]
+                    if (x?.pinned ?? false) != (y?.pinned ?? false){return x?.pinned ?? false}
+                    if model.preferences.albumOrder == .recent && x?.used != y?.used{return (x?.used ?? 0)>(y?.used ?? 0)}
+                    return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+                }){album in
                     VStack{
                         if let cover=album.coverID{PhotoThumbnail(id:cover,library:model.photos).frame(height:80)}else{AppIcon(mark:.album,label:album.title).frame(height:80)}
-                        HStack{Text(album.title).lineLimit(1);if selection.contains(album.id){AppIcon(mark:.keep,label:album.title)}}
+                        HStack{Text(album.title).lineLimit(1);if selection.contains(album.id){AppIcon(mark:.keep,label:album.title)};IconButton(mark:.award,label:L(model.albumPreferences[album.id]?.pinned == true ? "unpin_album":"pin_album")){model.togglePin(album.id)}}
                     }.contentShape(Rectangle()).onLongPressGesture{multi=true;selection.insert(album.id)}.onTapGesture{
                         if multi{if !selection.insert(album.id).inserted{selection.remove(album.id)}}else{select([album.id])}
                     }
@@ -291,27 +331,62 @@ struct AlbumPicker:View{
         }.padding()
     }
 }
+struct SortedReview:View{
+    @ObservedObject var model:AppModel
+    let catalog:Catalog
+    @State var reset:Set<String>?
+    @State var preview:AssetRow?
+    var body:some View {
+        VStack {
+            HStack{IconButton(mark:.back,label:L("back")){model.reviewSorted=nil};Text(L("sorted"));Spacer();Button(L("reset_sorting")){reset=Set(catalog.assets.map(\.id))}}
+            ScrollView{LazyVGrid(columns:[GridItem(.adaptive(minimum:130))]){
+                ForEach(model.rows.filter{row in catalog.assets.contains{$0.id==row.id}&&row.decision != Decision.unsorted.rawValue}){row in
+                    VStack{PhotoThumbnail(id:row.id,library:model.photos).frame(height:100).onTapGesture{preview=row};Button(L("reset_item")){reset=[row.id]}}
+                }
+            }}
+        }.padding()
+        .alert(L("sorting_reset_prompt"),isPresented:Binding(get:{reset != nil},set:{if !$0{reset=nil}})){
+            Button(L("reset"),role:.destructive){if let reset{model.resetSorting(reset)};reset=nil}
+            Button(L("cancel"),role:.cancel){reset=nil}
+        }
+        .sheet(item:$preview){FullPhoto(row:$0,model:model)}
+    }
+}
 struct TrashView:View{
     @ObservedObject var model:AppModel
     @State var confirm=false
+    @State var clear=false
     @State var preview:AssetRow?
+    var groups:[(String,[AssetRow])]{
+        let grouped=Dictionary(grouping:model.pending){row in row.created.map{Date(timeIntervalSince1970:Double($0)/1000).formatted(.dateTime.year().month(.wide))} ?? L("unknown_date")}
+        return grouped.sorted{a,b in (a.value.compactMap(\.created).max() ?? Int64.min)>(b.value.compactMap(\.created).max() ?? Int64.min)}
+    }
     var body:some View{
         VStack{
             if model.pending.isEmpty{Spacer();Text(L("no_pending"));Spacer()}
             else{
-                HStack{Text(model.pending.count.formatted());Spacer();Text(byteText(model.pending.compactMap(\.bytes).reduce(0,+)))}
-                ScrollView{LazyVGrid(columns:[GridItem(.adaptive(minimum:100))],spacing:6){
-                    ForEach(model.pending){row in
-                        ZStack(alignment:.topTrailing){
-                            PhotoThumbnail(id:row.id,library:model.photos).frame(height:110).onTapGesture{preview=row}
-                            IconButton(mark:.close,label:L("cancel_mark")){model.cancelMark(row)}.background(.thinMaterial).clipShape(Circle())
+                HStack{let photos=model.pending.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
+                    VStack(alignment:.leading){Text(String(format:L("story_photos"),photos));Text(String(format:L("story_videos"),model.pending.count-photos))}
+                    Spacer();Text(byteText(model.pending.compactMap(\.bytes).reduce(0,+)));Button(L("clear_queue")){clear=true}
+                }
+                ScrollView{LazyVStack(alignment:.leading){
+                    ForEach(groups,id:\.0){name,items in
+                        Text(name).font(.headline)
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:100))],spacing:6){
+                            ForEach(items){row in
+                                ZStack(alignment:.topTrailing){
+                                    PhotoThumbnail(id:row.id,library:model.photos).frame(height:110).onTapGesture{preview=row}
+                                    IconButton(mark:.close,label:L("cancel_mark")){model.cancelMark(row)}.background(.thinMaterial).clipShape(Circle())
+                                }
+                            }
                         }
                     }
                 }}
-                Button(L("confirm_trash")){confirm=true}.buttonStyle(.borderedProminent).disabled(model.busy)
+                Button(L("confirm_trash")){confirm=true}.buttonStyle(.borderedProminent).disabled(model.busy || !model.pending.contains{$0.present})
             }
         }.padding(12)
-        .alert(L("confirm_trash"),isPresented:$confirm){Button(L("confirm"),role:.destructive){model.trash(model.pending)};Button(L("cancel"),role:.cancel){}}message:{Text(L("trash_explanation"))}
+        .alert(L("confirm_trash"),isPresented:$confirm){Button(L("confirm"),role:.destructive){model.trash(model.pending.filter(\.present))};Button(L("cancel"),role:.cancel){}}message:{Text(L("trash_explanation"))}
+        .alert(L("clear_queue"),isPresented:$clear){Button(L("confirm")){model.clearMarks()};Button(L("cancel"),role:.cancel){}}
         .sheet(item:$preview){row in FullPhoto(row:row,model:model)}
     }
 }
@@ -327,6 +402,7 @@ struct Statistics:View{
             }
             Metric(number:byteText(model.lifetime.compactMap(\.trashBytes).reduce(0,+)),label:L("volume"))
             Metric(number:model.lifetime.filter(\.albumAssigned).count.formatted(),label:L("album_count"))
+            Metric(number:model.catalogCompletions.formatted(),label:L("completed_catalogs"))
         }.padding()}
     }
 }

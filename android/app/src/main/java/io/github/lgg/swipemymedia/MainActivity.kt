@@ -18,6 +18,7 @@ import io.github.lgg.swipemymedia.ui.*
 
 class MainActivity: ComponentActivity() {
     private val controller:AppController by viewModels()
+    private var access by mutableStateOf(false)
     private fun mediaPermissions():Array<String> = when {
         Build.VERSION.SDK_INT>=34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
         Build.VERSION.SDK_INT>=33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO)
@@ -27,7 +28,7 @@ class MainActivity: ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            var access by remember{mutableStateOf(accessAvailable())}
+            LaunchedEffect(Unit){access=accessAvailable()}
             val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
                 access=accessAvailable()
                 if(access){controller.observe();controller.refresh()}
@@ -39,10 +40,13 @@ class MainActivity: ComponentActivity() {
             val directory=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
                 if(uri!=null){
                     try{
+                        require(uri.authority=="com.android.externalstorage.documents")
                         val id=android.provider.DocumentsContract.getTreeDocumentId(uri)
+                        val selectedVolume=id.substringBefore(':')
+                        val volume=if(selectedVolume=="primary")"external_primary" else android.provider.MediaStore.getExternalVolumeNames(this).firstOrNull{it.equals(selectedVolume,true)}?:error("Volume not indexed")
                         val path=id.substringAfter(':',"").trim('/')
                         // Scope the MediaStore source to a selected indexed directory; root is not a source.
-                        if(path.isNotBlank())controller.settings{it.copy(source="$path/")}
+                        if(path.isNotBlank())controller.settings{it.copy(source="$path/",sourceVolume=volume,rememberedSources=(it.rememberedSources+"$volume:$path/").distinct())}
                         else controller.problem=R.string.error_access
                     }catch(_:Exception){controller.problem=R.string.error_access}
                 }
@@ -56,6 +60,7 @@ class MainActivity: ComponentActivity() {
     }
     override fun onResume(){
         super.onResume()
-        if(accessAvailable())controller.refresh()
+        access=accessAvailable()
+        if(access)controller.refresh()
     }
 }

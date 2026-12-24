@@ -13,7 +13,8 @@ targets:
     type: application
     platform: iOS
     sources:
-      - SwipeMyMedia
+      - path: SwipeMyMedia
+        excludes: [Info.plist]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.lgg.swipemymedia
@@ -22,13 +23,8 @@ targets:
         SWIFT_VERSION: 5.0
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Organize photos and videos you grant access to.
-        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Save the story image you choose to export.
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_BGTaskSchedulerPermittedIdentifiers: io.github.lgg.swipemymedia.threshold
-        INFOPLIST_KEY_UIBackgroundModes: fetch
+        INFOPLIST_FILE: SwipeMyMedia/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
     dependencies:
       - package: GRDB
   SwipeMyMediaTests:

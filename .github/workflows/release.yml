@@ -95,3 +95,29 @@ jobs:
     steps:
       - uses: actions/deploy-pages@v4
         id: deploy
+  verify-publication:
+    needs: pages
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Verify published assets and source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force published | Out-Null
+          gh release download $env:RELEASE_TAG --dir published --pattern 'SwipeMyMedia-android.apk' --pattern 'SwipeMyMedia-ios.ipa' --pattern 'SHA256SUMS.txt'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($line in Get-Content published/SHA256SUMS.txt) {
+            if ($line -notmatch '^([a-f0-9]{64})  (SwipeMyMedia-(android\.apk|ios\.ipa))$') { throw 'Malformed checksum entry' }
+            $actual = (Get-FileHash "published/$($Matches[2])" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $Matches[1]) { throw 'Published checksum mismatch' }
+          }
+          $source = Invoke-RestMethod 'https://lgg.github.io/swipe-my-media/source.json'
+          $metadata = Invoke-RestMethod 'https://lgg.github.io/swipe-my-media/release.json'
+          if ($metadata.tag -ne $env:RELEASE_TAG -or $source.apps[0].bundleIdentifier -ne 'io.github.lgg.swipemymedia' -or $source.apps[0].versions[0].size -ne (Get-Item published/SwipeMyMedia-ios.ipa).Length) { throw 'Published source metadata mismatch' }
+          $page = Invoke-WebRequest 'https://lgg.github.io/swipe-my-media/'
+          if ($page.StatusCode -ne 200) { throw 'Pages is not available' }

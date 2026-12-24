@@ -47,6 +47,8 @@ data class Preferences(
     val dateFormat: String = "automatic",
     val timeFormat: String = "automatic",
     val source: String = "DCIM/",
+    val sourceVolume: String = "external_primary",
+    val rememberedSources: List<String> = listOf("external_primary:DCIM/"),
     val recursive: Boolean = true,
     val notificationEnabled: Boolean = false,
     val notificationThreshold: Int = 100,
@@ -74,7 +76,7 @@ class PreferenceStore(context: Context) {
             .put("loop",p.loop).put("alwaysScrubber",p.alwaysScrubber).put("autoAdvance",p.autoAdvance)
             .put("haptics",p.haptics).put("achievements",p.achievements).put("achievementAnimation",p.achievementAnimation)
             .put("congratulations",p.congratulations).put("stories",p.stories).put("bottomNavigation",p.bottomNavigation)
-            .put("dateFormat",p.dateFormat).put("timeFormat",p.timeFormat).put("source",p.source).put("recursive",p.recursive)
+            .put("dateFormat",p.dateFormat).put("timeFormat",p.timeFormat).put("source",p.source).put("sourceVolume",p.sourceVolume).put("rememberedSources",org.json.JSONArray(p.rememberedSources)).put("recursive",p.recursive)
             .put("notificationEnabled",p.notificationEnabled).put("notificationThreshold",p.notificationThreshold)
             .put("notificationFrequencyDays",p.notificationFrequencyDays).put("notificationMinute",p.notificationMinute)
             .put("onboarded",p.onboarded)
@@ -113,7 +115,7 @@ class PreferenceStore(context: Context) {
             achievements=b("achievements",true),achievementAnimation=b("achievementAnimation",true),
             congratulations=b("congratulations",true),stories=b("stories",true),bottomNavigation=b("bottomNavigation",true),sections=sections,
             dateFormat=j.optString("dateFormat","automatic"),timeFormat=j.optString("timeFormat","automatic"),
-            source=j.optString("source","DCIM/"),recursive=b("recursive",true),
+            source=j.optString("source","DCIM/"),sourceVolume=j.optString("sourceVolume","external_primary"),rememberedSources=j.optJSONArray("rememberedSources")?.let{a->(0 until a.length()).map{a.getString(it)}}?:defaults.rememberedSources,recursive=b("recursive",true),
             notificationEnabled=b("notificationEnabled",false),notificationThreshold=j.optInt("notificationThreshold",100).coerceAtLeast(0),
             notificationFrequencyDays=j.optInt("notificationFrequencyDays",1).coerceAtLeast(1),
             notificationMinute=j.optInt("notificationMinute",780).coerceIn(0,1439),onboarded=b("onboarded",false)
