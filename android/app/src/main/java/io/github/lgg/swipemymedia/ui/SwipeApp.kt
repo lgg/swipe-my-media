@@ -8,6 +8,9 @@ import android.util.Size
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -77,6 +80,13 @@ fun knownVolume(rows:List<io.github.lgg.swipemymedia.data.LifetimeRow>):Long? {
     val trashed=rows.filter{it.trashed}
     return if(trashed.isNotEmpty()&&trashed.none{it.trashBytes!=null})null else trashed.sumOf{it.trashBytes?:0}
 }
+@Composable fun dateTimeText(epochMillis:Long,prefs:Preferences):String {
+    val context=LocalContext.current
+    val date=java.util.Date(epochMillis)
+    val d=if(prefs.dateFormat=="automatic")android.text.format.DateFormat.getDateFormat(context) else java.text.SimpleDateFormat(prefs.dateFormat,java.util.Locale.getDefault())
+    val t=if(prefs.timeFormat=="automatic")android.text.format.DateFormat.getTimeFormat(context) else java.text.SimpleDateFormat(if(prefs.timeFormat=="24")"HH:mm" else "h:mm a",java.util.Locale.getDefault())
+    return d.format(date)+" "+t.format(date)
+}
 fun bytesText(value:Long?):String?=value?.let{
     val scales=listOf("B","KB","MB","GB","TB")
     var n=it.toDouble();var idx=0
@@ -113,6 +123,7 @@ fun bytesText(value:Long?):String?=value?.let{
         Wizard(c,requestAccess){c.settings{it.copy(onboarded=true)};wizard=false}
         return
     }
+    Box(Modifier.fillMaxSize()){
     if(c.reviewSorted!=null){
         SortedReview(c,c.reviewSorted!!){c.reviewSorted=null}
     }else if(analysisMode!=null){
@@ -147,12 +158,16 @@ fun bytesText(value:Long?):String?=value?.let{
                     Section.GUIDE->Guide(c)
                     Section.HISTORY->LazyColumn(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                         if(c.history.isEmpty())item{Text(stringResource(R.string.no_history))}
-                        items(c.history,key={it.seq}){h->Row(verticalAlignment=Alignment.CenterVertically){AppIcon(Action.valueOf(h.action).icon(),stringResource(Action.valueOf(h.action).label()));Spacer(Modifier.width(10.dp));Column{Text(stringResource(Action.valueOf(h.action).label()));Text(Instant.ofEpochMilli(h.eventTime).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)),style=MaterialTheme.typography.bodySmall)}}}
+                        items(c.history,key={it.seq}){h->Row(verticalAlignment=Alignment.CenterVertically){AppIcon(Action.valueOf(h.action).icon(),stringResource(Action.valueOf(h.action).label()));Spacer(Modifier.width(10.dp));Column{Text(stringResource(Action.valueOf(h.action).label()));Text(dateTimeText(h.eventTime,c.prefs),style=MaterialTheme.typography.bodySmall)}}}
                     }
                     Section.ACHIEVEMENTS->Achievements(c)
                 }
             }
         }
+    }
+    if(c.prefs.achievements&&c.prefs.achievementAnimation)AnimatedVisibility(c.achievementNotice,modifier=Modifier.align(Alignment.TopCenter).padding(top=8.dp),enter=fadeIn(),exit=fadeOut()){
+        Surface(shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surface,tonalElevation=4.dp){Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){AppIcon(Mark.AWARD,stringResource(R.string.achievement_unlocked));Spacer(Modifier.width(6.dp));Text(stringResource(R.string.achievement_unlocked))}}
+    }
     }
     if(c.celebrate)AlertDialog(onDismissRequest={c.celebrate=false},title={Text(stringResource(R.string.library_complete))},confirmButton={if(c.prefs.stories)TextButton({c.offerStory()}){Text(stringResource(R.string.share))}else TextButton({c.celebrate=false}){Text(stringResource(R.string.dismiss))}},dismissButton={TextButton({c.celebrate=false}){Text(stringResource(R.string.dismiss))}})
     if(c.story)StoryDialog(c){c.story=false}
@@ -256,7 +271,7 @@ fun bytesText(value:Long?):String?=value?.let{
             }
         }else{
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center){
-                if(c.prefs.creationDate)Text(row.created?.let{Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT))}?:stringResource(R.string.unknown_date),style=MaterialTheme.typography.bodySmall)
+                if(c.prefs.creationDate)Text(if(row.created!=null)dateTimeText(row.created,c.prefs) else stringResource(R.string.unknown_date),style=MaterialTheme.typography.bodySmall)
                 if(c.prefs.fileSize)Text("  "+(bytesText(row.bytes)?:stringResource(R.string.unknown_size)),style=MaterialTheme.typography.bodySmall)
             }
             if(c.prefs.filename)Text(row.name,style=MaterialTheme.typography.bodySmall)
@@ -420,9 +435,11 @@ fun bytesText(value:Long?):String?=value?.let{
         Metric(c.lifetime.count{it.sorted}.toString(),stringResource(R.string.sorted),Modifier.fillMaxWidth())
         Metric(c.lifetime.count{it.trashed}.toString(),stringResource(R.string.sent_to_trash),Modifier.fillMaxWidth())
         Row{Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name)}.toString(),stringResource(R.string.photos),Modifier.weight(1f));Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.VIDEO.name||it.kind==Kind.SCREEN_RECORDING.name)}.toString(),stringResource(R.string.videos),Modifier.weight(1f))}
-        Metric(bytesText(c.lifetime.filter{it.trashed}.sumOf{it.trashBytes?:0})?:stringResource(R.string.unknown_size),stringResource(R.string.volume),Modifier.fillMaxWidth())
+        Metric(bytesText(knownVolume(c.lifetime))?:stringResource(R.string.unknown_size),stringResource(R.string.volume),Modifier.fillMaxWidth())
         Metric(c.lifetime.count{it.albumAssigned}.toString(),stringResource(R.string.album_count),Modifier.fillMaxWidth())
         Metric(c.catalogCompletions.size.toString(),stringResource(R.string.completed_catalogs),Modifier.fillMaxWidth())
+        if(c.prefs.achievements)Metric(c.unlocked.size.toString(),stringResource(R.string.achievements),Modifier.fillMaxWidth())
+        Row{Metric(c.lifetime.count{it.sorted&&(it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name)}.toString(),stringResource(R.string.sorted_photos),Modifier.weight(1f));Metric(c.lifetime.count{it.sorted&&(it.kind==Kind.VIDEO.name||it.kind==Kind.SCREEN_RECORDING.name)}.toString(),stringResource(R.string.sorted_videos),Modifier.weight(1f))}
     }
 }
 @Composable fun Guide(c:AppController){
@@ -435,11 +452,13 @@ fun bytesText(value:Long?):String?=value?.let{
     }
 }
 @Composable fun Achievements(c:AppController){
-    val sorted=c.lifetime.count{it.sorted};val sizes=c.lifetime.filter{it.trashed}.sumOf{it.trashBytes?:0}
-    val counts=listOf(100,500,1000,5000,10000,25000,50000,100000).filter{sorted>=it}.map{it.toString() to R.string.sorted}
-    val volumes=listOf(100_000_000L,1_000_000_000L,5_000_000_000L,10_000_000_000L,25_000_000_000L,50_000_000_000L,100_000_000_000L).filter{sizes>=it}.map{(bytesText(it)?:"") to R.string.volume}
     LazyVerticalGrid(columns=GridCells.Adaptive(140.dp),modifier=Modifier.fillMaxSize().padding(12.dp)){
-        if(!c.prefs.achievements||counts.isEmpty()&&volumes.isEmpty())item{Text(stringResource(R.string.no_achievements))}
-        else items(counts+volumes){(number,label)->Card(Modifier.padding(6.dp)){Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){AppIcon(Mark.AWARD,stringResource(label));Metric(number,stringResource(label))}}}
+        if(!c.prefs.achievements||c.unlocked.isEmpty())item{Text(stringResource(R.string.no_achievements))}
+        else items(c.unlocked.sortedWith(compareBy<String>{it.substringBefore(':')}.thenBy{it.substringAfter(':').toLongOrNull()?:0L}),key={it}){key->
+            val n=key.substringAfter(':').toLongOrNull()?:0L
+            val label=when(key.substringBefore(':')){"sorted"->R.string.sorted;"volume"->R.string.volume;"catalog"->R.string.completed_catalogs;else->R.string.library_complete}
+            val number=if(label==R.string.volume)bytesText(n)?:"" else java.text.NumberFormat.getIntegerInstance().format(n)
+            Card(Modifier.padding(6.dp)){Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){AppIcon(Mark.AWARD,stringResource(label));Metric(number,stringResource(label))}}
+        }
     }
 }

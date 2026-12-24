@@ -197,4 +197,7 @@
     <string name="save">Save</string>
     <string name="library_complete">Your media library is organized!</string>
     <string name="stop_story">Stop offering story images after completion?</string>
+    <string name="achievement_unlocked">Achievement unlocked</string>
+    <string name="sorted_photos">Photos sorted</string>
+    <string name="sorted_videos">Videos sorted</string>
 </resources>

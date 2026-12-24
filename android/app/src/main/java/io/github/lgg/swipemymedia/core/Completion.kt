@@ -20,3 +20,24 @@ class CompletionTracker(context:Context){
         return value
     }
 }
+
+// Unlock definitions are internal; only persisted unlocked keys enter the UI.
+object AchievementRules {
+    fun earned(sorted:Int,trashBytes:Long,catalogs:Int,cycles:Int):Set<String> = buildSet {
+        listOf(100,500,1000,5000,10000,25000,50000,100000).filter{sorted>=it}.forEach{add("sorted:$it")}
+        listOf(100_000_000L,1_000_000_000L,5_000_000_000L,10_000_000_000L,25_000_000_000L,50_000_000_000L,100_000_000_000L).filter{trashBytes>=it}.forEach{add("volume:$it")}
+        listOf(1,5,10,25,50,100).filter{catalogs>=it}.forEach{add("catalog:$it")}
+        if(cycles>=1)add("completion:1")
+        if(cycles>=2)add("completion:2")
+    }
+}
+class AchievementStore(context:Context){
+    private val prefs=context.getSharedPreferences("achievement-unlocks",Context.MODE_PRIVATE)
+    val unlocked get()=prefs.getStringSet("unlocked",emptySet())!!.toSet()
+    fun update(earned:Set<String>):Set<String>{
+        val previous=unlocked
+        val added=earned-previous
+        if(added.isNotEmpty())check(prefs.edit().putStringSet("unlocked",previous+added).commit())
+        return added
+    }
+}

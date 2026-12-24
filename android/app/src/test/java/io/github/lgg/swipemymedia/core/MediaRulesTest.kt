@@ -5,6 +5,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MediaRulesTest {
+    @Test fun achievementsOnlyRealThresholds(){
+        assertTrue(AchievementRules.earned(99,99_999_999,0,0).isEmpty())
+        assertEquals(setOf("sorted:100","volume:100000000","catalog:1","completion:1"),AchievementRules.earned(100,100_000_000,1,1))
+        assertTrue("completion:2" in AchievementRules.earned(100,100_000_000,1,2))
+    }
     private val fixture = JSONObject(requireNotNull(javaClass.classLoader?.getResourceAsStream("catalog-contract.json")).bufferedReader().use { it.readText() })
     private fun assets(): List<Media> {
         val items = fixture.getJSONArray("assets")

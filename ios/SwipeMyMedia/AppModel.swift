@@ -11,6 +11,17 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     let store:LibraryDatabase?
     let preferenceStore=PreferenceStore()
     let completion=CompletionTracker()
+    private let achievementStore=AchievementStore()
+    @Published var unlocked=AchievementStore().unlocked
+    @Published var achievementNotice=false
+    private var achievementTimeout:Task<Void,Never>?
+    private func updateAchievements(){
+        let earned=AchievementRules.earned(sorted:lifetime.filter(\.sorted).count,trashBytes:lifetime.filter(\.trashed).compactMap(\.trashBytes).reduce(0,+),catalogs:catalogCompletions,cycles:completion.cycles)
+        let added=achievementStore.update(earned);unlocked=achievementStore.unlocked
+        if !added.isEmpty && preferences.achievements && preferences.achievementAnimation{
+            achievementNotice=true;achievementTimeout?.cancel();achievementTimeout=Task{try? await Task.sleep(nanoseconds:2_200_000_000);if !Task.isCancelled{achievementNotice=false}}
+        }
+    }
     @Published var preferences:Preferences
     @Published var rows:[AssetRow]=[]
     @Published var pending:[AssetRow]=[]
@@ -114,7 +125,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         do{rows=try store.assets();pending=try store.pending();lifetime=try store.lifetime();history=try store.history()
             catalogCompletions=try store.queue.read{try Int.fetchOne($0,sql:"SELECT COUNT(*) FROM catalog_completions") ?? 0}
             albumPreferences=try store.queue.read{db in Dictionary(uniqueKeysWithValues:try AlbumPreference.fetchAll(db,sql:"SELECT * FROM albums").map{($0.id,$0)})}
-            try updateBatches();checkCompletion()}
+            try updateBatches();checkCompletion();updateAchievements()}
         catch{problem=L("error_state")}
     }
     func refresh(){

@@ -20,6 +20,17 @@ import java.util.UUID
 class AppController(application: Application) : AndroidViewModel(application) {
     val preferences=PreferenceStore(application)
     val completion=CompletionTracker(application)
+    private val achievementStore=AchievementStore(application)
+    var unlocked by mutableStateOf(achievementStore.unlocked);private set
+    var achievementNotice by mutableStateOf(false);private set
+    private var achievementTimeout:Job?=null
+    private fun updateAchievements(){
+        val earned=AchievementRules.earned(lifetime.count{it.sorted},lifetime.filter{it.trashed}.sumOf{it.trashBytes?:0},catalogCompletions.size,completion.cycles)
+        try{
+            val added=achievementStore.update(earned);unlocked=achievementStore.unlocked
+            if(added.isNotEmpty()&&prefs.achievements&&prefs.achievementAnimation){achievementNotice=true;achievementTimeout?.cancel();achievementTimeout=viewModelScope.launch{delay(2200);achievementNotice=false}}
+        }catch(_:Exception){problem=R.string.error_state}
+    }
     val state=LibraryState(LibraryDatabase.get(application))
     val library=MediaStoreLibrary(application)
     var prefs by mutableStateOf(preferences.read()); private set
@@ -71,14 +82,14 @@ class AppController(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch { state.dao.observeAssets().collect { rows=it; updateBatches() } }
         viewModelScope.launch { state.dao.observePending().collect { pending=it } }
-        viewModelScope.launch { state.dao.observeLifetime().collect { lifetime=it } }
+        viewModelScope.launch { state.dao.observeLifetime().collect { lifetime=it;updateAchievements() } }
         viewModelScope.launch { state.dao.observeHistory().collect { history=it } }
-        viewModelScope.launch { state.dao.observeCatalogCompletions().collect{catalogCompletions=it} }
+        viewModelScope.launch { state.dao.observeCatalogCompletions().collect{catalogCompletions=it;updateAchievements()} }
         viewModelScope.launch { state.dao.observeAlbums().collect{albumPrefs=it} }
     }
     fun checkCompletion(credible:Boolean){
         val progress=MediaRules.progress(media,pending.size,scanComplete,credible&&adequateAccess)
-        if(completion.check(prefs.sourceVolume+":"+prefs.source,progress,credible&&adequateAccess&&scanComplete)&&prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}
+        if(completion.check(prefs.sourceVolume+":"+prefs.source,progress,credible&&adequateAccess&&scanComplete) ){updateAchievements();if(prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}}
     }
     fun offerStory(){
         story=true;celebrate=false

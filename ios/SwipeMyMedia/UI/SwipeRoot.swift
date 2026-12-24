@@ -12,6 +12,13 @@ func knownVolume(_ rows:[LifetimeRow])->Int64?{
     let trashed=rows.filter(\.trashed)
     return !trashed.isEmpty && trashed.allSatisfy{$0.trashBytes==nil} ? nil:trashed.compactMap(\.trashBytes).reduce(0,+)
 }
+func dateTimeText(_ value:Date,preferences:Preferences)->String{
+    let date=DateFormatter(),time=DateFormatter()
+    date.locale = .autoupdatingCurrent;time.locale = .autoupdatingCurrent
+    if preferences.dateFormat=="automatic"{date.dateStyle = .medium}else{date.dateFormat=preferences.dateFormat}
+    if preferences.timeFormat=="automatic"{time.timeStyle = .short}else{time.dateFormat=preferences.timeFormat=="24" ? "HH:mm":"h:mm a"}
+    return date.string(from:value)+" "+time.string(from:value)
+}
 func byteText(_ bytes:Int64?)->String{
     guard let bytes else{return L("unknown_size")}
     let formatter=ByteCountFormatter();formatter.countStyle = .file
@@ -61,7 +68,7 @@ struct SwipeRoot:View{
                         case .statistics: Statistics(model:model)
                         case .settings: SettingsView(model:model,wizard:{wizard=true})
                         case .guide: GuideView(model:model)
-                        case .history: ScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();Text(Date(timeIntervalSince1970:Double(row.eventTime)),style:.date).font(.caption)}}}.padding()}
+                        case .history: ScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption)}}}.padding()}
                         case .achievements: AchievementsView(model:model)
                         }
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -87,6 +94,8 @@ struct SwipeRoot:View{
             Button(L("confirm")){model.update{$0.stories=false};model.stopStoryPrompt=false}
             Button(L("cancel"),role:.cancel){model.stopStoryPrompt=false}
         }
+        .overlay(alignment:.top){if model.achievementNotice && model.preferences.achievements && model.preferences.achievementAnimation{HStack{AppIcon(mark:.award,label:L("achievement_unlocked"));Text(L("achievement_unlocked"))}.padding(12).background(.regularMaterial,in:Capsule()).transition(.opacity).allowsHitTesting(false)}}
+        .animation(.easeInOut(duration:0.25),value:model.achievementNotice)
         .environment(\.appGlass,model.preferences.liquidGlass)
         .foregroundStyle(colors == .dark ? Color(rgb:0xE7E7E7):Color(rgb:0x18181B))
         .alert(L("app_name"),isPresented:Binding(get:{model.problem != nil},set:{if !$0{model.problem=nil}})){
@@ -205,7 +214,7 @@ struct Viewer:View{
             }
             if let row=model.current{
                 HStack{
-                    if model.preferences.creationDate{Text(row.created.map{Date(timeIntervalSince1970:Double($0)/1000).formatted(date:.abbreviated,time:.shortened)} ?? L("unknown_date"))}
+                    if model.preferences.creationDate{Text(row.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date"))}
                     if model.preferences.fileSize{Text(byteText(row.bytes))}
                     if model.preferences.availability{Text(L(model.localAvailability[row.id]==true ? "local_available":"availability_unknown"))}
                 }.font(.caption)
@@ -404,9 +413,11 @@ struct Statistics:View{
                 Metric(number:model.lifetime.filter{$0.trashed && ($0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue)}.count.formatted(),label:L("photos"))
                 Metric(number:model.lifetime.filter{$0.trashed && ($0.kind==MediaKind.video.rawValue||$0.kind==MediaKind.screenRecording.rawValue)}.count.formatted(),label:L("videos"))
             }
-            Metric(number:byteText(model.lifetime.compactMap(\.trashBytes).reduce(0,+)),label:L("volume"))
+            Metric(number:byteText(knownVolume(model.lifetime)),label:L("volume"))
             Metric(number:model.lifetime.filter(\.albumAssigned).count.formatted(),label:L("album_count"))
             Metric(number:model.catalogCompletions.formatted(),label:L("completed_catalogs"))
+            if model.preferences.achievements{Metric(number:model.unlocked.count.formatted(),label:L("achievements"))}
+            HStack{Metric(number:model.lifetime.filter{$0.sorted && ($0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue)}.count.formatted(),label:L("sorted_photos"));Metric(number:model.lifetime.filter{$0.sorted && ($0.kind==MediaKind.video.rawValue||$0.kind==MediaKind.screenRecording.rawValue)}.count.formatted(),label:L("sorted_videos"))}
         }.padding()}
     }
 }
@@ -424,14 +435,16 @@ struct GuideView:View{
 }
 struct AchievementsView:View{
     @ObservedObject var model:AppModel
-    var counts:[Int]{[100,500,1000,5000,10000,25000,50000,100000].filter{model.lifetime.filter(\.sorted).count >= $0}}
-    var sizes:[Int64]{[100_000_000,1_000_000_000,5_000_000_000,10_000_000_000,25_000_000_000,50_000_000_000,100_000_000_000].filter{(model.lifetime.compactMap(\.trashBytes).reduce(0,+)) >= $0}}
     var body:some View{
         ScrollView{
-            if !model.preferences.achievements || (counts.isEmpty && sizes.isEmpty){Text(L("no_achievements")).padding()}
+            if !model.preferences.achievements || model.unlocked.isEmpty{Text(L("no_achievements")).padding()}
             else{LazyVGrid(columns:[GridItem(.adaptive(minimum:130))]){
-                ForEach(counts,id:\.self){count in VStack{AppIcon(mark:.award,label:L("sorted"));Metric(number:count.formatted(),label:L("sorted"))}.padding()}
-                ForEach(sizes,id:\.self){size in VStack{AppIcon(mark:.award,label:L("volume"));Metric(number:byteText(size),label:L("volume"))}.padding()}
+                ForEach(model.unlocked.sorted(),id:\.self){key in
+                    let parts=key.split(separator:":")
+                    let number=Int64(parts.last ?? "0") ?? 0
+                    let label=parts.first=="sorted" ? "sorted":parts.first=="volume" ? "volume":parts.first=="catalog" ? "completed_catalogs":"library_complete"
+                    VStack{AppIcon(mark:.award,label:L(label));Metric(number:label=="volume" ? byteText(number):number.formatted(),label:L(label))}.padding()
+                }
             }}
         }
     }

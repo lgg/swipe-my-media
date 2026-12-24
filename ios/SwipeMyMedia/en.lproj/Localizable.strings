@@ -236,3 +236,7 @@
 "keywords_asset_order"="media queue sorting order";
 "keywords_date_format"="date locale format year month day";
 "keywords_time_format"="12 hour 24 hour clock";
+
+"achievement_unlocked" = "Achievement unlocked";
+"sorted_photos" = "Photos sorted";
+"sorted_videos" = "Videos sorted";

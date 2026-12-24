@@ -2,6 +2,20 @@ import XCTest
 @testable import SwipeMyMedia
 
 final class MediaRulesTests: XCTestCase {
+    func testAchievementThresholds(){
+        XCTAssertTrue(AchievementRules.earned(sorted:99,trashBytes:99_999_999,catalogs:0,cycles:0).isEmpty)
+        XCTAssertEqual(AchievementRules.earned(sorted:100,trashBytes:100_000_000,catalogs:1,cycles:1),Set(["sorted:100","volume:100000000","catalog:1","completion:1"]))
+        XCTAssertTrue(AchievementRules.earned(sorted:100,trashBytes:100_000_000,catalogs:1,cycles:2).contains("completion:2"))
+    }
+    func testAchievementsPersistOnLowerCounters(){
+        let name="achievements-test-"+UUID().uuidString
+        let defaults=UserDefaults(suiteName:name)!
+        defer{defaults.removePersistentDomain(forName:name)}
+        let store=AchievementStore(defaults:defaults)
+        XCTAssertEqual(store.update(["sorted:100"]),Set(["sorted:100"]))
+        XCTAssertTrue(store.update([]).isEmpty)
+        XCTAssertEqual(store.unlocked,Set(["sorted:100"]))
+    }
     struct Fixture: Decodable { let assets: [Media]; let orders: [String:[String]] }
     func fixture() throws -> Fixture {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "catalog-contract", withExtension: "json"))
