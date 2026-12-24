@@ -1,0 +1,52 @@
+import XCTest
+@testable import SwipeMyMedia
+
+final class MediaRulesTests: XCTestCase {
+    struct Fixture: Decodable { let assets: [Media]; let orders: [String:[String]] }
+    func fixture() throws -> Fixture {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "catalog-contract", withExtension: "json"))
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    }
+    func testOrderingAndSizeBands() throws {
+        let f = try fixture()
+        for order in [AssetOrder.oldest, .newest, .largest, .smallest] {
+            XCTAssertEqual(MediaRules.ordered(f.assets, order).map(\.id), f.orders[order.rawValue])
+        }
+        XCTAssertEqual(MediaRules.sizeBand(1_000_000_000), "gb")
+        XCTAssertEqual(MediaRules.sizeBand(999_999_999), "100mb")
+        XCTAssertEqual(MediaRules.sizeBand(10_000_000), "10mb")
+        XCTAssertEqual(MediaRules.sizeBand(9_999_999), "small")
+        XCTAssertEqual(MediaRules.sizeBand(nil), "unknown")
+    }
+    func testIndependentEligibility() throws {
+        let assets = try fixture().assets
+        XCTAssertEqual(MediaRules.eligible(assets, Eligibility(videos: false)).map(\.id), ["a","b","e"])
+        XCTAssertEqual(MediaRules.eligible(assets, Eligibility(screenshots: false)).map(\.id), ["a","b","c","d"])
+        XCTAssertEqual(MediaRules.eligible(assets, Eligibility(recordings: false)).map(\.id), ["a","b","c","e"])
+        XCTAssertEqual(MediaRules.eligible(assets, Eligibility(), .videos).map(\.id), ["c","d"])
+    }
+    func testBatchAndSkipStability() throws {
+        let existing = MediaRules.extendBatches([], ["a","b","c"], size: 2)
+        XCTAssertEqual(MediaRules.extendBatches(existing, ["d","e","a"], size: 2), [["a","b"],["c","d"],["e"]])
+        var current = Dictionary(uniqueKeysWithValues: try fixture().assets.map { ($0.id, $0) })
+        XCTAssertEqual(MediaRules.queue(["a","b","c"], skipped: ["a","b"], current: current), ["c","a","b"])
+        current["a"]?.decision = .kept
+        XCTAssertEqual(MediaRules.queue(["a","b","c"], skipped: ["a","b"], current: current), ["c","b"])
+        XCTAssertEqual(MediaRules.skip(["a","b"], "a"), ["b","a"])
+    }
+    func testLargestAndCompletion() throws {
+        var assets = try fixture().assets
+        XCTAssertEqual(MediaRules.largestRemaining(assets, 2).map(\.id), ["d","e"])
+        assets = assets.map { m in var item = m; item.decision = .kept; return item }
+        XCTAssertTrue(MediaRules.progress(assets, globalPending: 0, scanComplete: true, adequateAccess: true).complete)
+        XCTAssertFalse(MediaRules.progress(assets, globalPending: 1, scanComplete: true, adequateAccess: true).complete)
+        XCTAssertFalse(MediaRules.progress(assets, globalPending: 0, scanComplete: false, adequateAccess: true).complete)
+        XCTAssertFalse(MediaRules.progress(assets, globalPending: 0, scanComplete: true, adequateAccess: false).complete)
+        XCTAssertFalse(MediaRules.progress([], globalPending: 0, scanComplete: true, adequateAccess: true).complete)
+    }
+    func testNotificationBoundary() {
+        XCTAssertTrue(MediaRules.thresholdAlert(unsorted: 101, threshold: 100, adequateAccess: true, scanComplete: true, enabled: true, period: "today", previousPeriod: nil))
+        XCTAssertFalse(MediaRules.thresholdAlert(unsorted: 100, threshold: 100, adequateAccess: true, scanComplete: true, enabled: true, period: "today", previousPeriod: nil))
+        XCTAssertFalse(MediaRules.thresholdAlert(unsorted: 101, threshold: 100, adequateAccess: true, scanComplete: true, enabled: true, period: "today", previousPeriod: "today"))
+    }
+}

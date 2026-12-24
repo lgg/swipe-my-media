@@ -1,0 +1,16 @@
+# Native build products
+.gradle/
+**/build/
+**/.idea/
+**/local.properties
+**/.DS_Store
+**/DerivedData/
+**/.build/
+**/*.xcuserstate
+**/xcuserdata/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+*.ipa
+*.apk

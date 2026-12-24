@@ -1,0 +1,70 @@
+import Foundation
+struct Catalog: Identifiable {
+    let id: String
+    let titleKey: String
+    let assets: [Media]
+    var date: Date? = nil
+    var number: Int? = nil
+    var unsorted: Int { assets.filter { $0.decision == .unsorted }.count }
+    var complete: Bool { unsorted == 0 && !assets.isEmpty }
+    var oldest: Int64? { assets.compactMap(\.created).min() }
+    var knownUnsortedBytes: Int64? {
+        var total:Int64=0
+        for row in assets where row.decision == .unsorted {
+            guard let bytes=row.bytes else { return nil }
+            let (value,overflow)=total.addingReportingOverflow(bytes)
+            total=overflow ? Int64.max : value
+        }
+        return total
+    }
+}
+enum Catalogs {
+    static func build(namespace: String, assets: [Media], mode: CatalogMode, batches: [[String]] = [], calendar: Calendar = .current) -> [Catalog] {
+        switch mode {
+        case .all: return [Catalog(id:namespace+"/all",titleKey:"all",assets:assets)]
+        case .month:
+            let groups=Dictionary(grouping:assets) { item -> String in
+                guard let created=item.created else { return "unknown" }
+                let date=Date(timeIntervalSince1970:Double(created)/1000)
+                let dateParts=calendar.dateComponents([.year,.month],from:date)
+                guard let year=dateParts.year, let month=dateParts.month else { return "unknown" }
+                return "\(year)-\(month)"
+            }
+            return groups.map { key,rows in
+                let date=rows.compactMap(\.created).min().map{Date(timeIntervalSince1970:Double($0)/1000)}
+                return Catalog(id:namespace+"/month/"+key,titleKey:key=="unknown" ? "unknown_date" : "month",assets:rows,date:date)
+            }
+        case .size:
+            let top=[10,50,100].map { Catalog(id:namespace+"/top/\($0)",titleKey:"top",assets:MediaRules.largestRemaining(assets,$0),number:$0) }
+            let groups=Dictionary(grouping:assets){MediaRules.sizeBand($0.bytes)}
+            return top+groups.map{ Catalog(id:namespace+"/size/"+$0.key,titleKey:"size_"+$0.key,assets:$0.value) }
+        case .batch:
+            let known=Dictionary(uniqueKeysWithValues:assets.map{($0.id,$0)})
+            return batches.enumerated().map { index,ids in Catalog(id:namespace+"/batch/\(index+1)",titleKey:"batch",assets:ids.compactMap{known[$0]},number:index+1) }
+        }
+    }
+    static func ordered(_ catalogs:[Catalog],order:CatalogOrder) -> [Catalog] {
+        let sorted:[Catalog]
+        if order == .random { sorted=catalogs.shuffled() }
+        else {
+            let ascending=order == .oldest || order == .fewest || order == .smallest
+            func value(_ catalog:Catalog)->Int64? {
+                switch order {
+                case .oldest,.newest: return catalog.oldest
+                case .fewest,.most: return Int64(catalog.unsorted)
+                case .largest,.smallest: return catalog.knownUnsortedBytes
+                case .random: return nil
+                }
+            }
+            sorted=catalogs.sorted { a,b in
+                switch(value(a),value(b)) {
+                case(nil,nil): return a.id<b.id
+                case(nil,_): return false
+                case(_,nil): return true
+                case let(x?,y?): return x==y ? a.id<b.id : (ascending ? x<y : x>y)
+                }
+            }
+        }
+        return sorted.filter{!$0.complete}+sorted.filter{$0.complete}
+    }
+}

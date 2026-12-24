@@ -1,0 +1,250 @@
+import Foundation
+import GRDB
+
+struct AssetRow: Codable, FetchableRecord, PersistableRecord, Identifiable {
+    static let databaseTableName = "assets"
+    var id: String
+    var name: String
+    var kind: String
+    var created: Int64?
+    var added: Int64?
+    var bytes: Int64?
+    var revised: Int64?
+    var present = true
+    var decision = Decision.unsorted.rawValue
+    var localFavorite = false
+    var nativeFavorite = false
+    var confirmedTrash = false
+    var trashPrior: String?
+    func media(sync: Bool) -> Media {
+        Media(id: id, created: created, bytes: bytes, kind: MediaKind(rawValue: kind) ?? .photo,
+              decision: Decision(rawValue: decision) ?? .unsorted, favorite: sync ? nativeFavorite : localFavorite)
+    }
+}
+struct LifetimeRow: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "lifetime"
+    let assetId: String
+    let kind: String
+    var sorted = false
+    var trashed = false
+    var trashBytes: Int64?
+    var albumAssigned = false
+}
+struct HistoryRow: Codable, FetchableRecord, PersistableRecord, Identifiable {
+    static let databaseTableName = "history"
+    var id: Int64?
+    let assetId: String
+    let action: String
+    let oldDecision: String
+    let oldFavorite: Bool
+    let oldNativeFavorite: Bool
+    let oldTrashPrior: String?
+    let catalog: String?
+    let oldSkipPosition: Int64?
+    let native: Bool
+    let eventTime: Int64
+    var undone = false
+}
+struct OperationRow: Codable, FetchableRecord, PersistableRecord, Identifiable {
+    static let databaseTableName = "operations"
+    let id: String
+    let assetId: String
+    let kind: String
+    let expected: String
+    let prior: String
+    var state = "prepared"
+    let created: Int64
+}
+struct QueueRow: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "queue"
+    let catalog: String
+    let assetId: String
+    let position: Int64
+    let skipped: Bool
+}
+struct BatchRow: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "batches"
+    let namespace: String
+    let assetId: String
+    let batch: Int
+    let slot: Int
+}
+enum StateError: Error { case unavailable, invalidOperation, staleHistory, nativeConfirmationRequired }
+
+final class LibraryDatabase {
+    let queue: DatabaseQueue
+    init(path: String) throws {
+        queue = try DatabaseQueue(path: path)
+        var migrations = DatabaseMigrator()
+        migrations.registerMigration("v1") { db in
+            try db.execute(sql: """
+                CREATE TABLE assets (
+                  id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
+                  created INTEGER, added INTEGER, bytes INTEGER, revised INTEGER, present INTEGER NOT NULL,
+                  decision TEXT NOT NULL, localFavorite INTEGER NOT NULL, nativeFavorite INTEGER NOT NULL,
+                  confirmedTrash INTEGER NOT NULL, trashPrior TEXT
+                );
+                CREATE INDEX asset_present ON assets(present);
+                CREATE INDEX asset_decision ON assets(decision);
+                CREATE INDEX asset_created ON assets(created);
+                CREATE INDEX asset_bytes ON assets(bytes);
+                CREATE TABLE lifetime (
+                  assetId TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, sorted INTEGER NOT NULL,
+                  trashed INTEGER NOT NULL, trashBytes INTEGER, albumAssigned INTEGER NOT NULL
+                );
+                CREATE TABLE history (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, assetId TEXT NOT NULL, action TEXT NOT NULL,
+                  oldDecision TEXT NOT NULL, oldFavorite INTEGER NOT NULL, oldNativeFavorite INTEGER NOT NULL,
+                  oldTrashPrior TEXT, catalog TEXT, oldSkipPosition INTEGER,
+                  native INTEGER NOT NULL, eventTime INTEGER NOT NULL, undone INTEGER NOT NULL
+                );
+                CREATE INDEX history_undo ON history(undone,id);
+                CREATE TABLE queue (
+                  catalog TEXT NOT NULL, assetId TEXT NOT NULL, position INTEGER NOT NULL, skipped INTEGER NOT NULL,
+                  PRIMARY KEY(catalog,assetId)
+                );
+                CREATE INDEX queue_order ON queue(catalog,position);
+                CREATE TABLE batches (
+                  namespace TEXT NOT NULL, assetId TEXT NOT NULL, batch INTEGER NOT NULL, slot INTEGER NOT NULL,
+                  PRIMARY KEY(namespace,assetId)
+                );
+                CREATE INDEX batch_order ON batches(namespace,batch,slot);
+                CREATE TABLE operations (
+                  id TEXT PRIMARY KEY NOT NULL, assetId TEXT NOT NULL, kind TEXT NOT NULL,
+                  expected TEXT NOT NULL, prior TEXT NOT NULL, state TEXT NOT NULL, created INTEGER NOT NULL
+                );
+                CREATE INDEX operation_state ON operations(state);
+                CREATE TABLE albums (id TEXT PRIMARY KEY NOT NULL,pinned INTEGER NOT NULL,used INTEGER NOT NULL);
+                CREATE TABLE accomplishments (id TEXT PRIMARY KEY NOT NULL,earned INTEGER NOT NULL);
+                CREATE TABLE catalog_completions (id TEXT PRIMARY KEY NOT NULL,completed INTEGER NOT NULL);
+                """)
+        }
+        try migrations.migrate(queue)
+    }
+    static func persistent() throws -> LibraryDatabase {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                     appropriateFor: nil, create: true)
+        return try LibraryDatabase(path: directory.appendingPathComponent("media-state.sqlite").path)
+    }
+    func assets() throws -> [AssetRow] {
+        try queue.read { db in try AssetRow.fetchAll(db, sql: "SELECT * FROM assets WHERE present=1") }
+    }
+    func pending() throws -> [AssetRow] {
+        try queue.read { db in try AssetRow.fetchAll(db, sql: "SELECT * FROM assets WHERE decision='pending' AND confirmedTrash=0 ORDER BY created DESC") }
+    }
+    func lifetime() throws -> [LifetimeRow] { try queue.read { try LifetimeRow.fetchAll($0) } }
+    func history() throws -> [HistoryRow] { try queue.read { try HistoryRow.fetchAll($0, sql:"SELECT * FROM history ORDER BY id DESC") } }
+
+    func reconcile(_ discovered: [AssetRow], completeAccessIDs: Set<String> = []) throws {
+        try queue.write { db in
+            for var incoming in discovered {
+                if let old = try AssetRow.fetchOne(db, key: incoming.id) {
+                    incoming.decision = old.confirmedTrash ? Decision.unsorted.rawValue : old.decision
+                    incoming.localFavorite = old.localFavorite
+                    incoming.trashPrior = old.confirmedTrash ? nil : old.trashPrior
+                    if old.revised == incoming.revised && incoming.bytes == nil { incoming.bytes = old.bytes }
+                }
+                try incoming.save(db)
+            }
+            let seen = Set(discovered.map(\.id))
+            for id in completeAccessIDs.subtracting(seen) {
+                try db.execute(sql: "UPDATE assets SET present=0 WHERE id=?", arguments: [id])
+            }
+        }
+    }
+
+    func commit(_ id: String, action: SortAction, catalog: String? = nil, favoriteCounts: Bool = false,
+                nativeVerified: Bool = false, newNativeFavorite: Bool? = nil) throws {
+        try queue.write { db in
+            guard var row = try AssetRow.fetchOne(db, key: id), row.present, !row.confirmedTrash else { throw StateError.unavailable }
+            if action == .none { return }
+            if (action == .album || newNativeFavorite != nil) && !nativeVerified { throw StateError.nativeConfirmationRequired }
+            let oldSkip: Int64?
+            if let catalog {
+                oldSkip = try Int64.fetchOne(db, sql: "SELECT position FROM queue WHERE catalog=? AND assetId=? AND skipped=1", arguments: [catalog,id])
+            } else { oldSkip = nil }
+            let history = HistoryRow(assetId: id, action: action.rawValue, oldDecision: row.decision,
+                    oldFavorite: row.localFavorite, oldNativeFavorite: row.nativeFavorite,
+                    oldTrashPrior: row.trashPrior, catalog: catalog, oldSkipPosition: oldSkip,
+                    native: nativeVerified, eventTime: Int64(Date().timeIntervalSince1970))
+            try history.insert(db)
+            switch action {
+            case .none: return
+            case .keep: row.decision = Decision.kept.rawValue; row.trashPrior = nil
+            case .album: row.decision = Decision.album.rawValue; row.trashPrior = nil
+            case .trash:
+                if row.decision != Decision.pending.rawValue { row.trashPrior = row.decision }
+                row.decision = Decision.pending.rawValue
+            case .favorite:
+                if let newNativeFavorite { row.nativeFavorite = newNativeFavorite } else { row.localFavorite.toggle() }
+                if favoriteCounts && row.decision == Decision.unsorted.rawValue { row.decision = Decision.kept.rawValue }
+            case .skip:
+                guard let catalog, row.decision == Decision.unsorted.rawValue else { throw StateError.invalidOperation }
+                let position = (try Int64.fetchOne(db, sql:"SELECT MAX(position) FROM queue WHERE catalog=?", arguments:[catalog]) ?? 0) + 1
+                try QueueRow(catalog: catalog, assetId: id, position: position, skipped: true).save(db)
+            }
+            try row.save(db)
+            if row.decision != Decision.unsorted.rawValue && action != .skip {
+                var old = try LifetimeRow.fetchOne(db, key: id) ?? LifetimeRow(assetId: id, kind: row.kind)
+                old.sorted = true
+                old.albumAssigned = old.albumAssigned || action == .album
+                try old.save(db)
+            }
+        }
+    }
+    func cancelMark(_ id: String) throws {
+        try queue.write { db in
+            guard var row = try AssetRow.fetchOne(db, key:id), row.decision == Decision.pending.rawValue, !row.confirmedTrash else { return }
+            row.decision = row.trashPrior ?? Decision.unsorted.rawValue
+            row.trashPrior = nil
+            try row.save(db)
+        }
+    }
+
+    func prepare(_ operation: OperationRow) throws { try queue.write { try operation.insert($0) } }
+
+    // Only call after a successful PhotoKit change transaction for the matching prepared operation.
+    func recordNativeTrash(operationID: String, assetID: String) throws {
+        try queue.write { db in
+            guard var op = try OperationRow.fetchOne(db, key: operationID),
+                  op.assetId == assetID, op.state == "prepared", op.kind == "trash",
+                  var row = try AssetRow.fetchOne(db, key: assetID), row.decision == Decision.pending.rawValue else {
+                throw StateError.invalidOperation
+            }
+            var old = try LifetimeRow.fetchOne(db, key: assetID) ?? LifetimeRow(assetId:assetID,kind:row.kind)
+            old.sorted = true
+            if !old.trashed { old.trashBytes = row.bytes }
+            old.trashed = true
+            try old.save(db)
+            row.present = false; row.confirmedTrash = true; row.decision = Decision.unsorted.rawValue; row.trashPrior = nil
+            try row.save(db)
+            op.state = "confirmed"
+            try op.save(db)
+        }
+    }
+
+    func undoLocal(_ historyID: Int64) throws {
+        try queue.write { db in
+            guard var h = try HistoryRow.fetchOne(db, sql: "SELECT * FROM history WHERE undone=0 ORDER BY id DESC LIMIT 1"),
+                  h.id == historyID, !h.native else { throw StateError.staleHistory }
+            guard var current = try AssetRow.fetchOne(db, key: h.assetId), current.present, !current.confirmedTrash else { throw StateError.unavailable }
+            if h.action == SortAction.skip.rawValue {
+                guard let catalog = h.catalog else { throw StateError.invalidOperation }
+                try db.execute(sql:"DELETE FROM queue WHERE catalog=? AND assetId=?",arguments:[catalog,current.id])
+                if let position = h.oldSkipPosition { try QueueRow(catalog:catalog,assetId:current.id,position:position,skipped:true).save(db) }
+            } else {
+                current.decision=h.oldDecision; current.localFavorite=h.oldFavorite; current.trashPrior=h.oldTrashPrior
+                try current.save(db)
+            }
+            h.undone = true
+            try h.save(db)
+        }
+    }
+    func resetSorting(_ ids: Set<String>) throws {
+        try queue.write { db in
+            for id in ids {
+                try db.execute(sql:"UPDATE assets SET decision='unsorted',trashPrior=NULL WHERE id=? AND present=1 AND confirmedTrash=0",arguments:[id])
+            }
+        }
+    }
+}

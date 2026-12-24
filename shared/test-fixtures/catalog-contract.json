@@ -1,0 +1,128 @@
+{
+  "assets": [
+    {
+      "id": "a",
+      "created": 1,
+      "bytes": 15,
+      "kind": "PHOTO"
+    },
+    {
+      "id": "b",
+      "created": 2,
+      "bytes": 10,
+      "kind": "PHOTO"
+    },
+    {
+      "id": "c",
+      "created": null,
+      "bytes": null,
+      "kind": "VIDEO"
+    },
+    {
+      "id": "d",
+      "created": 3,
+      "bytes": 20,
+      "kind": "SCREEN_RECORDING"
+    },
+    {
+      "id": "e",
+      "created": 4,
+      "bytes": 20,
+      "kind": "SCREENSHOT"
+    }
+  ],
+  "orders": {
+    "oldest": [
+      "a",
+      "b",
+      "d",
+      "e",
+      "c"
+    ],
+    "newest": [
+      "e",
+      "d",
+      "b",
+      "a",
+      "c"
+    ],
+    "largest": [
+      "d",
+      "e",
+      "a",
+      "b",
+      "c"
+    ],
+    "smallest": [
+      "b",
+      "a",
+      "d",
+      "e",
+      "c"
+    ]
+  },
+  "scopes": {
+    "withoutVideos": [
+      "a",
+      "b",
+      "e"
+    ],
+    "withoutScreenshots": [
+      "a",
+      "b",
+      "c",
+      "d"
+    ],
+    "withoutRecordings": [
+      "a",
+      "b",
+      "c",
+      "e"
+    ],
+    "videos": [
+      "c",
+      "d"
+    ]
+  },
+  "batch": {
+    "initial": [
+      "a",
+      "b",
+      "c"
+    ],
+    "added": [
+      "d",
+      "e"
+    ],
+    "size": 2,
+    "expected": [
+      [
+        "a",
+        "b"
+      ],
+      [
+        "c",
+        "d"
+      ],
+      [
+        "e"
+      ]
+    ]
+  },
+  "skip": {
+    "initial": [
+      "a",
+      "b",
+      "c"
+    ],
+    "skipped": [
+      "a",
+      "b"
+    ],
+    "expected": [
+      "c",
+      "a",
+      "b"
+    ]
+  }
+}

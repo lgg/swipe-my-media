@@ -1,0 +1,22 @@
+{
+  "dark": {
+    "background": "#000000",
+    "surface": "#18181B",
+    "text": "#E7E7E7",
+    "secondary": "#A1A1AA"
+  },
+  "light": {
+    "background": "#FAFAFA",
+    "surface": "#FFFFFF",
+    "text": "#18181B",
+    "secondary": "#52525B"
+  },
+  "accent": "#26B96A",
+  "actions": {
+    "keep": "#26B96A",
+    "trash": "#FF453A",
+    "album": "#409CFF",
+    "skip": "#FF9F0A",
+    "favorite": "#F472B6"
+  }
+}
