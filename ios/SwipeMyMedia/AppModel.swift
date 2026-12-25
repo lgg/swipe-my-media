@@ -99,7 +99,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         if row.bytes != nil && localAvailability[row.id] != nil{return}
         do{
             let size=try await photos.localSize(row.id)
-            try store.queue.write{db in try db.execute(sql:"UPDATE assets SET bytes=? WHERE id=? AND revised IS ?",arguments:[size,row.id,row.revised])}
+            try await store.queue.write{db in try db.execute(sql:"UPDATE assets SET bytes=? WHERE id=? AND revised IS ?",arguments:[size,row.id,row.revised])}
             localAvailability[row.id]=true;reload()
         }catch let error as PHPhotosError where error.code == .networkAccessRequired{localAvailability[row.id]=false}
         catch{localAvailability.removeValue(forKey:row.id)}
@@ -114,7 +114,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 if Task.isCancelled{break}
                 do{
                     let bytes=try await photos.localSize(row.id)
-                    try store.queue.write{db in try db.execute(sql:"UPDATE assets SET bytes=? WHERE id=? AND revised IS ?",arguments:[bytes,row.id,row.revised])}
+                    try await store.queue.write{db in try db.execute(sql:"UPDATE assets SET bytes=? WHERE id=? AND revised IS ?",arguments:[bytes,row.id,row.revised])}
                     localAvailability[row.id]=true
                 }catch let error as PHPhotosError where error.code == .networkAccessRequired{localAvailability[row.id]=false}
                 catch{}
@@ -319,7 +319,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 try store.prepare(op);prepared=[op.id]
                 let added=try await photos.add(row.id,to:ids)
                 try store.commit(row.id,action:.album,catalog:active?.id,nativeVerified:true,nativeOperationID:op.id,undoData:added.sorted().joined(separator:"\n"));recordAdvance()
-                try store.queue.write{db in
+                try await store.queue.write{db in
                     for id in ids {try db.execute(sql:"INSERT INTO albums(id,pinned,used) VALUES (?,0,?) ON CONFLICT(id) DO UPDATE SET used=excluded.used",arguments:[id,Int64(Date().timeIntervalSince1970)])}
                 }
             }catch{try? store.failPrepared(prepared);problem=L("error_native")}
@@ -368,7 +368,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                         try await photos.setFavorite(h.assetId,value:h.oldNativeFavorite)
                         try store.finishNativeUndo(id,verifiedFavorite:h.oldNativeFavorite,undoOperationID:op.id)
                     }else if h.action==SortAction.album.rawValue{
-                        guard let operationID=h.nativeOperationID,let operation=try store.queue.read({db in try OperationRow.fetchOne(db,key:operationID)}),operation.state=="confirmed" else{throw StateError.invalidOperation}
+                        guard let operationID=h.nativeOperationID,let operation=try await store.queue.read({db in try OperationRow.fetchOne(db,key:operationID)}),operation.state=="confirmed" else{throw StateError.invalidOperation}
                         let additions=Set(operation.prior.split(separator:"\n").map(String.init))
                         let op=OperationRow(id:UUID().uuidString,assetId:h.assetId,kind:"undoAlbum",expected:"removed",prior:operation.prior,created:Int64(Date().timeIntervalSince1970))
                         try store.prepare(op);prepared=[op.id]
@@ -378,7 +378,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 }else{try store.undoLocal(id)}
                 if h.catalog==active?.id{
                     queueIDs=[h.assetId]+queueIDs.filter{$0 != h.assetId}
-                    if let catalog=h.catalog{let queue=try store.queue.read{db in try QueueRow.fetchAll(db,sql:"SELECT * FROM queue WHERE catalog=? AND skipped=1 ORDER BY position",arguments:[catalog])};skipped=queue.map(\.assetId);reviewedSkipped=Set(queue.filter(\.reviewed).map(\.assetId))}
+                    if let catalog=h.catalog{let queue=try await store.queue.read{db in try QueueRow.fetchAll(db,sql:"SELECT * FROM queue WHERE catalog=? AND skipped=1 ORDER BY position",arguments:[catalog])};skipped=queue.map(\.assetId);reviewedSkipped=Set(queue.filter(\.reviewed).map(\.assetId))}
                 }
             }catch{try? store.failPrepared(prepared);problem=L("error_native_undo")}
         }
