@@ -80,4 +80,41 @@ class LibraryStateTest {
         assertFalse(state.dao.queue("cat").single().reviewed)
         assertEquals(Decision.UNSORTED.name,state.dao.asset(row().id)?.decision)
     }
+    @Test fun analysisRevisionMismatchRollsBackAllDecisions()=runBlocking {
+        val first=row()
+        val second=first.copy(id="external:2")
+        state.reconcile(listOf(first,second))
+        try {
+            state.commitAnalysis(setOf(first.id),setOf(second.id),mapOf(first.id to first.revised,second.id to 999L))
+            fail("Stale analysis must not write any decisions")
+        } catch (_:IllegalArgumentException) {}
+        assertEquals(Decision.UNSORTED.name,state.dao.asset(first.id)?.decision)
+        assertEquals(Decision.UNSORTED.name,state.dao.asset(second.id)?.decision)
+        assertNull(state.dao.latestHistory())
+        state.commitAnalysis(setOf(first.id),setOf(second.id),mapOf(first.id to first.revised,second.id to second.revised))
+        assertEquals(Decision.PENDING.name,state.dao.asset(first.id)?.decision)
+        assertEquals(Decision.KEPT.name,state.dao.asset(second.id)?.decision)
+    }
+    @Test fun resetInvalidatesUndoButPreservesLifetime()=runBlocking {
+        val row=row()
+        state.reconcile(listOf(row))
+        state.commit(row.id,Action.KEEP)
+        state.resetSorting(setOf(row.id))
+        assertNull(state.dao.latestHistory())
+        assertTrue(requireNotNull(state.dao.lifetime(row.id)).sorted)
+        assertEquals(Decision.UNSORTED.name,state.dao.asset(row.id)?.decision)
+    }
+    @Test fun preferencesPersistOptionalShuffleLimits() {
+        val context=ApplicationProvider.getApplicationContext<Context>()
+        val store=PreferenceStore(context)
+        val defaults=Preferences()
+        assertFalse(defaults.notificationEnabled)
+        assertEquals(780,defaults.notificationMinute)
+        assertEquals(0,defaults.shuffleLimitMinutes)
+        assertEquals(0,defaults.shuffleLimitCount)
+        store.write(defaults.copy(shuffleLimitCount=25,shuffleLimitMinutes=10))
+        assertEquals(25,store.read().shuffleLimitCount)
+        assertEquals(10,store.read().shuffleLimitMinutes)
+        assertEquals(0,store.reset().shuffleLimitCount)
+    }
 }

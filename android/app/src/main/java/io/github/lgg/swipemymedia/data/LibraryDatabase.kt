@@ -41,6 +41,7 @@ data class HistoryRow(
     val oldSkipReviewed: Boolean = false,
     val eventTime: Long = System.currentTimeMillis(),
     val undone: Boolean = false,
+    val invalidated:Boolean = false,
     val native: Boolean = false,
     val nativeOperationId: String? = null
 )
@@ -103,12 +104,15 @@ interface LibraryDao {
     @Query("UPDATE assets SET present = 0 WHERE id IN (:ids)")
     suspend fun markUnavailable(ids: List<String>)
     @Insert suspend fun history(row: HistoryRow): Long
-    @Query("SELECT * FROM history WHERE undone = 0 ORDER BY seq DESC LIMIT 1")
+    @Query("SELECT * FROM history WHERE undone = 0 AND invalidated=0 ORDER BY seq DESC LIMIT 1")
     suspend fun latestHistory(): HistoryRow?
     @Query("SELECT * FROM history ORDER BY seq DESC")
     fun observeHistory(): Flow<List<HistoryRow>>
     @Query("UPDATE history SET undone = 1 WHERE seq = :seq")
     suspend fun markUndone(seq: Long)
+    @Query("UPDATE history SET invalidated=1 WHERE assetId=:id AND undone=0") suspend fun invalidateHistory(id:String)
+    @Query("UPDATE history SET invalidated=1 WHERE seq=(SELECT seq FROM history WHERE assetId=:id AND undone=0 AND invalidated=0 AND action='TRASH' ORDER BY seq DESC LIMIT 1)") suspend fun invalidateLastMark(id:String)
+    @Query("DELETE FROM queue WHERE assetId=:id") suspend fun clearAssetQueues(id:String)
     @Upsert suspend fun upsertLifetime(row: LifetimeRow)
     @Query("SELECT * FROM lifetime WHERE assetId = :id") suspend fun lifetime(id: String): LifetimeRow?
     @Query("SELECT * FROM lifetime")
@@ -118,6 +122,7 @@ interface LibraryDao {
     @Query("DELETE FROM queue WHERE catalog = :catalog AND assetId = :id")
     suspend fun removeQueueEntry(catalog: String,id: String)
     @Upsert suspend fun upsertQueue(row: QueueRow)
+    @Upsert suspend fun upsertQueues(rows:List<QueueRow>)
     @Query("SELECT * FROM queue_sessions WHERE catalog = :catalog") suspend fun session(catalog:String):QueueSessionRow?
     @Upsert suspend fun upsertSession(row:QueueSessionRow)
     @Query("UPDATE queue SET reviewed=0 WHERE catalog=:catalog") suspend fun resetReview(catalog:String)
@@ -184,6 +189,7 @@ class LibraryState(private val db: LibraryDatabase) {
             else -> old.copy(present=false)
         }
         if(row!=old)dao.upsertAsset(row)
+        if(completeAccess&&(trashed||!exists)){dao.invalidateHistory(id);dao.clearAssetQueues(id)}
     }
     suspend fun commit(id: String, action: Action, catalog: String? = null, favoriteCounts: Boolean = false,
                        nativeVerified: Boolean = false, newNativeFavorite: Boolean? = null, newSource: String? = null, nativeOperationId: String? = null, skippedInReview:Boolean=false) =
@@ -242,8 +248,9 @@ class LibraryState(private val db: LibraryDatabase) {
 
     suspend fun cancelMark(id: String) = db.withTransaction {
         val row = dao.asset(id) ?: return@withTransaction
-        if (row.decision == Decision.PENDING.name && !row.confirmedTrash)
-            dao.upsertAsset(row.copy(decision=row.trashPrior ?: Decision.UNSORTED.name,trashPrior=null))
+        if (row.decision == Decision.PENDING.name && !row.confirmedTrash){
+            dao.upsertAsset(row.copy(decision=row.trashPrior ?: Decision.UNSORTED.name,trashPrior=null));dao.invalidateLastMark(id)
+        }
     }
 
     /** Must be called only after the native trash state is independently verified. */
@@ -255,11 +262,11 @@ class LibraryState(private val db: LibraryDatabase) {
         val old = dao.lifetime(id) ?: LifetimeRow(id,row.kind)
         dao.upsertLifetime(old.copy(sorted=true,trashed=true,trashBytes=if(old.trashed) old.trashBytes ?: row.bytes else row.bytes))
         dao.upsertAsset(row.copy(present=false,confirmedTrash=true,decision=Decision.UNSORTED.name,trashPrior=null))
-        dao.operation(op.copy(state="confirmed"))
+        dao.operation(op.copy(state="confirmed"));dao.invalidateHistory(id);dao.clearAssetQueues(id)
     }
 
     suspend fun undoLocal(history: HistoryRow) = db.withTransaction {
-        require(!history.undone && !history.native)
+        require(!history.undone && !history.invalidated && !history.native)
         val current = requireNotNull(dao.asset(history.assetId))
         require(current.present && !current.confirmedTrash)
         val latest = requireNotNull(dao.latestHistory())
@@ -283,7 +290,7 @@ class LibraryState(private val db: LibraryDatabase) {
     }
 
     suspend fun finishNativeUndo(history: HistoryRow, verifiedSource: String? = null, verifiedFavorite: Boolean? = null, undoOperationId:String?=null) = db.withTransaction {
-        require(history.native && !history.undone && dao.latestHistory()?.seq == history.seq)
+        require(history.native && !history.undone && !history.invalidated && dao.latestHistory()?.seq == history.seq)
         val current = requireNotNull(dao.asset(history.assetId))
         require(current.present && !current.confirmedTrash)
         when(history.action) {
@@ -304,7 +311,7 @@ class LibraryState(private val db: LibraryDatabase) {
 
     suspend fun resetSorting(ids: Collection<String>) = db.withTransaction {
         for (id in ids.distinct()) dao.asset(id)?.let { row ->
-            if(row.present && !row.confirmedTrash) dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null))
+            if(row.present && !row.confirmedTrash){dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null));dao.invalidateHistory(id);dao.clearAssetQueues(id)}
         }
     }
 }

@@ -46,11 +46,20 @@ class AppController(application: Application,private val savedState:SavedStateHa
     var problem by mutableStateOf<Int?>(null)
     var sessionAudio by mutableStateOf(prefs.audio)
     var rows by mutableStateOf<List<AssetRow>>(emptyList()); private set
+    private val rowById by derivedStateOf{rows.associateBy{it.id}}
     var pending by mutableStateOf<List<AssetRow>>(emptyList()); private set
     var lifetime by mutableStateOf<List<LifetimeRow>>(emptyList()); private set
     var history by mutableStateOf<List<HistoryRow>>(emptyList()); private set
     var batches by mutableStateOf<List<List<String>>>(emptyList()); private set
     var activeCatalog by mutableStateOf<Catalog?>(null); private set
+    var shufflePaused by mutableStateOf(false);private set
+    private var shuffleCount=0
+    private var shuffleTimer:Job?=null
+    fun restartShuffleLimit(){
+        shufflePaused=false;shuffleCount=0;shuffleTimer?.cancel()
+        if(activeCatalog?.titleKey=="shuffle"&&prefs.shuffleLimitMinutes>0)shuffleTimer=viewModelScope.launch{delay(prefs.shuffleLimitMinutes*60_000L);shufflePaused=true}
+    }
+    private fun recordAdvance(){if(activeCatalog?.titleKey=="shuffle"){shuffleCount++;if(prefs.shuffleLimitCount>0&&shuffleCount>=prefs.shuffleLimitCount)shufflePaused=true}}
     var queueIDs by mutableStateOf<List<String>>(emptyList()); private set
     var skippedIDs by mutableStateOf<List<String>>(emptyList()); private set
     var passSkipped by mutableStateOf(false); private set
@@ -78,10 +87,10 @@ class AppController(application: Application,private val savedState:SavedStateHa
     val scopedMedia get()=MediaRules.eligible(media,prefs.eligibility,scope)
     val catalogs get()=Catalogs.ordered(Catalogs.build(namespace(),scopedMedia,prefs.mode,batches),prefs.catalogOrder)
     val current get():AssetRow? {
-        val eligible=scopedMedia.mapTo(HashSet()){it.id}
-        val known=rows.filter{it.id in eligible}.associateBy{it.id}
+        val known=rowById;val skipped=skippedIDs.toHashSet()
+        val source=currentSource;val eligibility=prefs.eligibility
         return queueIDs.firstNotNullOfOrNull{ id ->
-            if((!passSkipped && id in skippedIDs)||(passSkipped&&id in reviewedSkipped)) null else known[id]?.takeIf{it.present && it.decision==Decision.UNSORTED.name}
+            if((!passSkipped && id in skipped)||(passSkipped&&id in reviewedSkipped)) null else known[id]?.takeIf{row->row.present&&row.decision==Decision.UNSORTED.name&&source.contains(row)&&MediaRules.eligible(listOf(row.media(prefs.systemFavorites)),eligibility,scope).isNotEmpty()}
         }
     }
     private fun sourceNamespace()="${prefs.sourceVolume}:${prefs.source}:${prefs.recursive}:${scope.name}"
@@ -181,16 +190,19 @@ class AppController(application: Application,private val savedState:SavedStateHa
                 val snapshot=(if(frozen && remaining) stored.map{it.assetId} else if(frozen) eligible else (initial+eligible).distinct()).filter{it in current}
                 if(!remaining && frozen)state.dao.clearQueue(catalog.id)
                 val skip=if(!remaining && frozen)emptyList()else stored.filter{it.skipped&&it.assetId in current}.map{it.assetId}
-                snapshot.forEachIndexed{index,id->if(id !in skip)state.dao.upsertQueue(QueueRow(catalog.id,id,index.toLong(),false))}
+                val skipSet=skip.toHashSet()
+                val updates=snapshot.mapIndexedNotNull{index,id->if(id !in skipSet)QueueRow(catalog.id,id,index.toLong(),false)else null}
+                updates.chunked(500).forEach{state.dao.upsertQueues(it)}
                 queueIDs=MediaRules.queue(snapshot,skip,current)
                 skippedIDs=skip;reviewedSkipped=stored.filter{it.reviewed}.mapTo(HashSet()){it.assetId}
                 passSkipped=remaining && state.dao.session(catalog.id)?.reviewing==true
                 if(!remaining)state.dao.upsertSession(QueueSessionRow(catalog.id,false))
                 activeCatalog=if(frozen&&remaining)catalog.copy(assets=snapshot.mapNotNull{current[it]})else catalog
+                restartShuffleLimit()
             } catch(_:Exception){problem=R.string.error_state}
         }
     }
-    fun exit(){activeCatalog=null;queueIDs=emptyList();skippedIDs=emptyList();passSkipped=false;reviewedSkipped=emptySet()}
+    fun exit(){shuffleTimer?.cancel();shufflePaused=false;activeCatalog=null;queueIDs=emptyList();skippedIDs=emptyList();passSkipped=false;reviewedSkipped=emptySet()}
     fun reviewSkipped(){val id=activeCatalog?.id?:return;viewModelScope.launch{state.dao.resetReview(id);state.dao.upsertSession(QueueSessionRow(id,true));reviewedSkipped=emptySet();passSkipped=true}}
     private fun haptic(action:Action){
         if(!prefs.haptics)return
@@ -204,13 +216,14 @@ class AppController(application: Application,private val savedState:SavedStateHa
     }
     fun localAction(action:Action) {
         val row=current ?: return
-        if(busy)return
+        if(busy||shufflePaused||action==Action.NONE)return
         if(action==Action.ALBUM || (action==Action.FAVORITE && prefs.systemFavorites)) return
         viewModelScope.launch {
             busy=true
             try{
                 state.commit(row.id,action,activeCatalog?.id,prefs.favoriteCounts,skippedInReview=passSkipped)
                 haptic(action)
+                if(action==Action.KEEP||action==Action.TRASH||action==Action.SKIP||action==Action.FAVORITE&&prefs.favoriteCounts)recordAdvance()
                 if(action==Action.SKIP){
                     skippedIDs=MediaRules.skip(skippedIDs,row.id)
                     queueIDs=queueIDs.filterNot{it==row.id}+row.id
@@ -228,17 +241,17 @@ class AppController(application: Application,private val savedState:SavedStateHa
         }catch(_:Exception){problem=R.string.error_state;false}
         finally{busy=false}
     }
-    fun resetSorting(ids:Set<String>){viewModelScope.launch{try{state.resetSorting(ids)}catch(_:Exception){problem=R.string.error_state}}}
+    fun resetSorting(ids:Set<String>){if(busy)return;viewModelScope.launch{try{state.resetSorting(ids)}catch(_:Exception){problem=R.string.error_state}}}
     fun completeCatalog(){
         val catalog=activeCatalog ?: return
-        if(catalog.assets.isNotEmpty()&&scanComplete&&adequateAccess&&queueIDs.none{id->rows.any{it.id==id&&it.decision==Decision.UNSORTED.name}}){
+        if(catalog.assets.isNotEmpty()&&scanComplete&&adequateAccess&&queueIDs.none{id->rowById[id]?.decision==Decision.UNSORTED.name}){
             viewModelScope.launch{state.dao.completeCatalog(CatalogCompletionRow(catalog.id,System.currentTimeMillis()))}
         }
     }
-    fun clearMarks(){viewModelScope.launch{try{for(row in pending)state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
+    fun clearMarks(){if(busy)return;viewModelScope.launch{try{for(row in pending)state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
     fun loadAlbums(){val row=current?:return;viewModelScope.launch{try{nativeAlbums=library.albums(row.id.substringBefore(':'),row.media(prefs.systemFavorites).video)}catch(_:Exception){problem=R.string.error_access}}}
     fun pinAlbum(id:String){viewModelScope.launch{val old=state.dao.album(id)?:AlbumRow(id);state.dao.upsertAlbum(old.copy(pinned=!old.pinned))}}
-    fun cancelMark(row:AssetRow){viewModelScope.launch{try{state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
+    fun cancelMark(row:AssetRow){if(busy)return;viewModelScope.launch{try{state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
     fun undo(launch:(PendingIntent)->Unit){
         if(busy)return
         viewModelScope.launch {
@@ -371,12 +384,12 @@ class AppController(application: Application,private val savedState:SavedStateHa
                     val value=op.expected.toBooleanStrict()
                     require(library.verifiedFavorite(row)==value)
                     state.commit(row.id,Action.FAVORITE,op.catalog,op.favoriteCounts,true,value,nativeOperationId=op.id)
-                    if(live)haptic(Action.FAVORITE)
+                    if(live){haptic(Action.FAVORITE);if(op.favoriteCounts)recordAdvance()}
                 }
                 "move" -> {
                     require(if(live)library.moveAfterGrant(row,op.expected)else library.observeAsset(row).let{it.exists&&!it.trashed&&!it.hidden&&it.path==op.expected})
                     state.commit(row.id,Action.ALBUM,op.catalog,nativeVerified=true,newSource=op.expected,nativeOperationId=op.id)
-                    if(live)haptic(Action.ALBUM)
+                    if(live){haptic(Action.ALBUM);recordAdvance()}
                     val albumKey=row.id.substringBefore(':')+":"+op.expected
                     val old=state.dao.album(albumKey)?:AlbumRow(albumKey)
                     state.dao.upsertAlbum(old.copy(used=System.currentTimeMillis()))

@@ -44,4 +44,42 @@ final class LibraryDatabaseTests:XCTestCase {
         XCTAssertEqual(try store.history().first?.nativeOperationID,"favorite")
         XCTAssertTrue(try XCTUnwrap(store.assets().first).nativeFavorite)
     }
+    func testAnalysisRevisionMismatchRollsBackGroup() throws {
+        let store=try LibraryDatabase(path:":memory:")
+        let first=sample()
+        let second=AssetRow(id:"asset-2",name:"img2.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:100,revised:1)
+        try store.reconcile([first,second])
+        XCTAssertThrowsError(try store.commitAnalysis(trash:[first.id],keep:[second.id],revisions:[first.id:first.revised,second.id:999]))
+        XCTAssertTrue(try store.history().isEmpty)
+        XCTAssertTrue(try store.assets().allSatisfy{$0.decision==Decision.unsorted.rawValue})
+        try store.commitAnalysis(trash:[first.id],keep:[second.id],revisions:[first.id:first.revised,second.id:second.revised])
+        XCTAssertEqual(try store.pending().map(\.id),[first.id])
+        XCTAssertEqual(try store.assets().first{$0.id==second.id}?.decision,Decision.kept.rawValue)
+    }
+    func testResetInvalidatesHistoryPreservingLifetime() throws {
+        let store=try LibraryDatabase(path:":memory:")
+        let row=sample()
+        try store.reconcile([row])
+        try store.commit(row.id,action:.keep)
+        try store.resetSorting([row.id])
+        XCTAssertTrue(try XCTUnwrap(store.history().first).invalidated)
+        XCTAssertTrue(try XCTUnwrap(store.lifetime().first).sorted)
+        XCTAssertEqual(try store.assets().first?.decision,Decision.unsorted.rawValue)
+    }
+    func testShuffleLimitsPersist() throws {
+        let name="preferences-test-"+UUID().uuidString
+        let defaults=UserDefaults(suiteName:name)!
+        defer{defaults.removePersistentDomain(forName:name)}
+        let store=PreferenceStore(defaults:defaults)
+        var p=try store.read()
+        XCTAssertFalse(p.notificationEnabled)
+        XCTAssertEqual(p.notificationMinute,780)
+        XCTAssertEqual(p.shuffleLimitCount,0)
+        XCTAssertEqual(p.shuffleLimitMinutes,0)
+        p.shuffleLimitCount=25;p.shuffleLimitMinutes=10
+        try store.write(p)
+        XCTAssertEqual(try store.read().shuffleLimitCount,25)
+        XCTAssertEqual(try store.read().shuffleLimitMinutes,10)
+        XCTAssertEqual(try store.reset().shuffleLimitCount,0)
+    }
 }

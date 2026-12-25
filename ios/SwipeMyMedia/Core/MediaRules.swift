@@ -34,7 +34,7 @@ struct Media: Codable, Equatable, Identifiable {
     }
 }
 
-struct Eligibility: Codable {
+struct Eligibility: Codable, Equatable {
     var videos = true
     var screenshots = true
     var recordings = true

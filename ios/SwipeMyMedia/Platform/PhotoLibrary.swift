@@ -28,11 +28,13 @@ final class PhotoLibrary {
         var batch=[AssetRow](); batch.reserveCapacity(256)
         for offset in 0..<result.count {
             let item=result.object(at:offset)
+            try Task.checkCancellation()
+            let name=PHAssetResource.assetResources(for:item).first?.originalFilename ?? ""
             let kind: MediaKind
             if item.mediaType == .video {
-                kind = item.mediaSubtypes.contains(.videoScreenRecording) ? .screenRecording : .video
+                if #available(iOS 26.0,*),item.mediaSubtypes.contains(.videoScreenRecording){kind = .screenRecording}
+                else{let lower=name.lowercased();kind=(lower.hasPrefix("rpreplay")||lower.hasPrefix("screenrecord")) ? .screenRecording:.video}
             } else { kind = item.mediaSubtypes.contains(.photoScreenshot) ? .screenshot : .photo }
-            let name=PHAssetResource.assetResources(for:item).first?.originalFilename ?? ""
             let created=item.creationDate.map { Int64($0.timeIntervalSince1970*1000) }
             let revised=item.modificationDate.map { Int64($0.timeIntervalSince1970*1000) }
             var added:Int64?
@@ -113,6 +115,9 @@ final class PhotoLibrary {
         for i in 0..<albums.count {
             let album=albums.object(at:i)
             guard album.canPerform(.removeContent) else { throw PhotoLibraryError.nonWritableAlbum }
+            var found=false
+            PHAsset.fetchAssets(in:album,options:nil).enumerateObjects{asset,_,stop in if asset.localIdentifier==id{found=true;stop.pointee=true}}
+            guard found else{throw PhotoLibraryError.operationFailed}
             writable.append(album)
         }
         try await PHPhotoLibrary.shared().performChanges {
@@ -154,36 +159,57 @@ final class PhotoLibrary {
             DispatchQueue.main.async { completion(image,degraded,error) }
         }
     }
+    func mediaResources(_ asset:PHAsset)->[PHAssetResource]{
+        PHAssetResource.assetResources(for:asset).filter{[.photo,.video,.alternatePhoto,.pairedVideo,.fullSizePhoto,.fullSizeVideo].contains($0.type)}
+    }
     func localSize(_ id:String) async throws -> Int64{
         guard let item=asset(id)else{throw PhotoLibraryError.unavailable}
-        let resources=PHAssetResource.assetResources(for:item)
+        let resources=mediaResources(item)
         guard !resources.isEmpty else{throw PhotoLibraryError.unavailable}
         var total:Int64=0
         for resource in resources{
             try Task.checkCancellation()
-            let size=(try await exactDigest(resource:resource)).bytes
+            let size=(try await readResource(resource,hash:false)).bytes
             let(sum,overflow)=total.addingReportingOverflow(size)
             guard !overflow else{throw PhotoLibraryError.operationFailed}
             total=sum
         }
         return total
     }
-
-    // Stream only an individually requested resource. Never allow network for analysis/indexing.
-    func exactDigest(resource: PHAssetResource) async throws -> (digest: String, bytes: Int64) {
-        try await withCheckedThrowingContinuation { continuation in
-            let options=PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed=false
-            let lock=NSLock()
-            var digest=SHA256()
-            var count: Int64=0
-            PHAssetResourceManager.default().requestData(for:resource,options:options,dataReceivedHandler:{ data in
-                lock.lock(); defer { lock.unlock() }
-                digest.update(data:data); count += Int64(data.count)
-            },completionHandler:{ error in
-                lock.lock(); defer { lock.unlock() }
-                if let error { continuation.resume(throwing:error) }
-                else { continuation.resume(returning:(digest.finalize().map { String(format:"%02x",$0) }.joined(),count)) }
-            })
+    // Resource handles are cancelled when a viewer or analysis task ends; never fetch cloud data for indexing.
+    private final class ResourceRead:@unchecked Sendable{
+        let lock=NSLock()
+        var id:PHAssetResourceDataRequestID?
+        var cancelled=false
+        var count:Int64=0
+        var digest=SHA256()
+        func install(_ request:PHAssetResourceDataRequestID){
+            lock.lock();id=request;let stop=cancelled;lock.unlock()
+            if stop{PHAssetResourceManager.default().cancelDataRequest(request)}
+        }
+        func cancel(){
+            lock.lock();cancelled=true;let request=id;lock.unlock()
+            if let request{PHAssetResourceManager.default().cancelDataRequest(request)}
         }
     }
+    private func readResource(_ resource:PHAssetResource,hash:Bool)async throws->(digest:String,bytes:Int64){
+        let state=ResourceRead()
+        return try await withTaskCancellationHandler(operation:{
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation{continuation in
+                let options=PHAssetResourceRequestOptions();options.isNetworkAccessAllowed=false
+                let request=PHAssetResourceManager.default().requestData(for:resource,options:options,dataReceivedHandler:{data in
+                    state.lock.lock();defer{state.lock.unlock()}
+                    if hash{state.digest.update(data:data)};state.count+=Int64(data.count)
+                },completionHandler:{error in
+                    state.lock.lock();defer{state.lock.unlock()}
+                    if state.cancelled{continuation.resume(throwing:CancellationError())}
+                    else if let error{continuation.resume(throwing:error)}
+                    else{let digest=hash ? state.digest.finalize().map{String(format:"%02x",$0)}.joined():"";continuation.resume(returning:(digest,state.count))}
+                })
+                state.install(request)
+            }
+        },onCancel:{state.cancel()})
+    }
+    func exactDigest(resource:PHAssetResource)async throws->(digest:String,bytes:Int64){try await readResource(resource,hash:true)}
 }

@@ -252,3 +252,13 @@
 "duel_confirm" = "Mark the selected items for deletion, keep the other reviewed items, and leave skipped media unsorted.";
 "proposed_trash" = "Proposed for deletion";
 "unsorted" = "Unsorted";
+"language" = "Language";
+"language_english" = "English";
+"keep_settings" = "Keep current settings";
+"app_permissions" = "App permissions";
+"shuffle_count" = "Shuffle file limit (0 = unlimited)";
+"shuffle_minutes" = "Shuffle time limit in minutes (0 = unlimited)";
+"session_limit" = "Session limit reached";
+"action_undone" = "Undone";
+"undo_unavailable" = "No longer reversible";
+"check_local_sizes" = "Check next local file sizes";

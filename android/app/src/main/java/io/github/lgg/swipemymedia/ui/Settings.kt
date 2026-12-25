@@ -22,9 +22,9 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         Text(stringResource(text),modifier=Modifier.weight(1f));Switch(value,onChange,colors=SwitchDefaults.colors(checkedTrackColor=MaterialTheme.colorScheme.primary,checkedThumbColor=MaterialTheme.colorScheme.onPrimary))
     }
 }
-@Composable private fun NumberField(label:Int,value:Int,onChange:(Int)->Unit){
+@Composable private fun NumberField(label:Int,value:Int,min:Int=1,max:Int=Int.MAX_VALUE,onChange:(Int)->Unit){
     var input by remember(value){mutableStateOf(value.toString())}
-    OutlinedTextField(input,{new->input=new;new.toIntOrNull()?.takeIf{it>0}?.let(onChange)},label={Text(stringResource(label))},singleLine=true,
+    OutlinedTextField(input,{new->input=new;new.toIntOrNull()?.takeIf{it in min..max}?.let(onChange)},label={Text(stringResource(label))},singleLine=true,
         keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number))
 }
 @Composable fun Settings(c:AppController,chooseDirectory:()->Unit,requestAccess:()->Unit,wizard:()->Unit){
@@ -40,14 +40,15 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     val settings=mutableListOf<Setting>()
     fun add(id:Int,group:Int,content:@Composable()->Unit){settings.add(Setting(id,group,content))}
     fun toggle(id:Int,group:Int,value:Boolean,update:(Preferences,Boolean)->Preferences){add(id,group){Toggle(id,value){next->c.settings{update(it,next)}}}}
-    add(R.string.access,R.string.general){OutlinedButton(requestAccess){Text(stringResource(R.string.grant_access))}}
+    add(R.string.access,R.string.general){Column{OutlinedButton(requestAccess){Text(stringResource(R.string.grant_access))};OutlinedButton({context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+context.packageName)))}){Text(stringResource(R.string.app_permissions))}}}
     add(R.string.source,R.string.general){Column{
         Choice(stringResource(R.string.source),p.rememberedSources,p.sourceVolume+":"+p.source,{it.substringAfter(':')}){value->c.settings{it.copy(sourceVolume=value.substringBefore(':'),source=value.substringAfter(':'))}}
         OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))}
     }}
     toggle(R.string.recursive,R.string.general,p.recursive){a,b->a.copy(recursive=b)}
-    add(R.string.date_format,R.string.general){Choice(stringResource(R.string.date_format),listOf("automatic","yyyy-MM-dd","dd.MM.yyyy","MM/dd/yyyy"),p.dateFormat,{it}){c.settings{a->a.copy(dateFormat=it)}}}
-    add(R.string.time_format,R.string.general){Choice(stringResource(R.string.time_format),listOf("automatic","12","24"),p.timeFormat,{it}){c.settings{a->a.copy(timeFormat=it)}}}
+    add(R.string.date_format,R.string.general){Column{Choice(stringResource(R.string.date_format),listOf("automatic","yyyy-MM-dd","dd.MM.yyyy","MM/dd/yyyy","dd/MM/yyyy","yyyy/MM/dd"),p.dateFormat,{if(it=="automatic")stringResource(R.string.automatic)else it}){c.settings{a->a.copy(dateFormat=it)}};Text(dateTimeText(System.currentTimeMillis(),p),style=MaterialTheme.typography.bodySmall)}}
+    add(R.string.time_format,R.string.general){Column{Choice(stringResource(R.string.time_format),listOf("automatic","12","24"),p.timeFormat,{if(it=="automatic")stringResource(R.string.automatic)else it}){c.settings{a->a.copy(timeFormat=it)}};Text(dateTimeText(System.currentTimeMillis(),p),style=MaterialTheme.typography.bodySmall)}}
+    add(R.string.language,R.string.general){Text(stringResource(R.string.language_english))}
     add(R.string.theme,R.string.appearance){Choice(stringResource(R.string.theme),Theme.entries,p.theme,{stringResource(when(it){Theme.SYSTEM->R.string.system;Theme.LIGHT->R.string.light;Theme.AMOLED->R.string.amoled})}){c.settings{a->a.copy(theme=it)}}}
     add(R.string.accent,R.string.appearance){
         Column{Text(stringResource(R.string.accent));Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
@@ -71,6 +72,8 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     add(R.string.sensitivity,R.string.sorting){Choice(stringResource(R.string.sensitivity),Sensitivity.entries,p.sensitivity,{stringResource(when(it){Sensitivity.EASY->R.string.easy;Sensitivity.STANDARD->R.string.standard;Sensitivity.STRICT->R.string.strict})}){c.settings{a->a.copy(sensitivity=it)}}}
     add(R.string.mode,R.string.sorting){Choice(stringResource(R.string.mode),Mode.entries,p.mode,{stringResource(it.label())}){c.settings{a->a.copy(mode=it)}}}
     add(R.string.batch_size,R.string.sorting){NumberField(R.string.batch_size,p.batchSize){value->c.settings{it.copy(batchSize=value)}}}
+    add(R.string.shuffle_count,R.string.sorting){NumberField(R.string.shuffle_count,p.shuffleLimitCount,min=0){v->c.settings{it.copy(shuffleLimitCount=v)}}}
+    add(R.string.shuffle_minutes,R.string.sorting){NumberField(R.string.shuffle_minutes,p.shuffleLimitMinutes,min=0,max=1440){v->c.settings{it.copy(shuffleLimitMinutes=v)}}}
     add(R.string.asset_order,R.string.sorting){Choice(stringResource(R.string.asset_order),Order.entries,p.assetOrder,{stringResource(it.label())}){c.settings{a->a.copy(assetOrder=it)}}}
     add(R.string.catalog_order,R.string.sorting){Choice(stringResource(R.string.catalog_order),CatalogOrder.entries,p.catalogOrder,{stringResource(it.label())}){c.settings{a->a.copy(catalogOrder=it)}}}
     toggle(R.string.include_videos,R.string.sorting,p.includeVideos){a,b->a.copy(includeVideos=b)}
@@ -100,10 +103,10 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         c.settings{it.copy(notificationEnabled=enabled)}
         if(enabled && android.os.Build.VERSION.SDK_INT>=33)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
     }}
-    add(R.string.notification_threshold,R.string.notifications){NumberField(R.string.notification_threshold,p.notificationThreshold){v->c.settings{it.copy(notificationThreshold=v)}}}
-    add(R.string.frequency,R.string.notifications){NumberField(R.string.frequency,p.notificationFrequencyDays){v->c.settings{it.copy(notificationFrequencyDays=v)}}}
+    add(R.string.notification_threshold,R.string.notifications){NumberField(R.string.notification_threshold,p.notificationThreshold,min=0){v->c.settings{it.copy(notificationThreshold=v)}}}
+    add(R.string.frequency,R.string.notifications){NumberField(R.string.frequency,p.notificationFrequencyDays,max=365){v->c.settings{it.copy(notificationFrequencyDays=v)}}}
     add(R.string.preferred_time,R.string.notifications){OutlinedButton({
-        android.app.TimePickerDialog(context,{_,h,m->c.settings{it.copy(notificationMinute=h*60+m)}},p.notificationMinute/60,p.notificationMinute%60,true).show()
+        android.app.TimePickerDialog(context,{_,h,m->c.settings{it.copy(notificationMinute=h*60+m)}},p.notificationMinute/60,p.notificationMinute%60,when(p.timeFormat){"24"->true;"12"->false;else->android.text.format.DateFormat.is24HourFormat(context)}).show()
     }){Text(stringResource(R.string.preferred_time)+" "+String.format(java.util.Locale.getDefault(),"%02d:%02d",p.notificationMinute/60,p.notificationMinute%60))}}
     add(R.string.approximate,R.string.notifications){Text(stringResource(R.string.approximate),style=MaterialTheme.typography.bodySmall)}
     if(c.storyOffers>0)toggle(R.string.story_offer,R.string.achievements,p.stories){a,b->a.copy(stories=b)}
@@ -125,8 +128,9 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
             val entry=context.resources.getResourceEntryName(row.id)
             val res=context.resources.getIdentifier("keywords_"+entry,"string",context.packageName)
             val keywords=if(res!=0)context.getString(res)else ""
-            val haystack=(context.getString(row.id)+" "+context.getString(row.group)+" "+keywords).lowercase(java.util.Locale.getDefault())
-            return search.trim().lowercase(java.util.Locale.getDefault()).split(Regex("\\s+")).all{haystack.contains(it)}
+            fun normal(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").lowercase(java.util.Locale.getDefault())
+            val haystack=normal(context.getString(row.id)+" "+context.getString(row.group)+" "+keywords)
+            return normal(search.trim()).split(Regex("\\s+")).all{haystack.contains(it)}
         }
         LaunchedEffect(target,category){val index=visible.indexOfFirst{it.id==target};if(index>=0){listState.animateScrollToItem(index);kotlinx.coroutines.delay(1800);target=null}}
         LazyColumn(state=listState,verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -140,26 +144,60 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     if(confirmSorting)AlertDialog(onDismissRequest={confirmSorting=false},text={Text(stringResource(R.string.sorting_reset_prompt))},confirmButton={TextButton({confirmSorting=false;c.resetSorting(c.media.map{it.id}.toSet())}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmSorting=false}){Text(stringResource(R.string.cancel))}})
     if(confirmReset)AlertDialog(onDismissRequest={confirmReset=false},text={Text(stringResource(R.string.settings_reset_prompt))},confirmButton={TextButton({c.settings{Preferences(onboarded=true)};confirmReset=false}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmReset=false}){Text(stringResource(R.string.cancel))}})
 }
-@Composable fun Wizard(c:AppController,requestAccess:()->Unit,finish:()->Unit){
+@Composable fun Wizard(c:AppController,requestAccess:()->Unit,chooseDirectory:()->Unit,finish:()->Unit){
     var customize by remember{mutableStateOf(false)}
     var step by remember{mutableIntStateOf(0)}
-    Column(Modifier.fillMaxSize().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-        Image(androidx.compose.ui.res.painterResource(R.drawable.app_icon),stringResource(R.string.app_name),Modifier.size(100.dp))
-        Text(stringResource(R.string.app_name),style=MaterialTheme.typography.headlineMedium)
+    val p=c.prefs
+    val notificationPermission=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()){}
+    Column(Modifier.fillMaxSize().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally){
         if(!customize){
-            Button({requestAccess();finish()},Modifier.fillMaxWidth()){Text(stringResource(R.string.defaults))}
+            Spacer(Modifier.weight(1f))
+            Image(androidx.compose.ui.res.painterResource(R.drawable.app_icon),stringResource(R.string.app_name),Modifier.size(100.dp))
+            Text(stringResource(R.string.app_name),style=MaterialTheme.typography.headlineMedium)
+            if(!p.onboarded)Button({requestAccess();finish()},Modifier.fillMaxWidth()){Text(stringResource(R.string.defaults))}
+            else Button(finish,Modifier.fillMaxWidth()){Text(stringResource(R.string.keep_settings))}
             OutlinedButton({customize=true},Modifier.fillMaxWidth()){Text(stringResource(R.string.customize))}
+            Spacer(Modifier.weight(1f))
         }else{
-            when(step){
-                0->Choice(stringResource(R.string.theme),Theme.entries,c.prefs.theme,{stringResource(when(it){Theme.SYSTEM->R.string.system;Theme.LIGHT->R.string.light;Theme.AMOLED->R.string.amoled})}){c.settings{p->p.copy(theme=it)}}
-                1->Button(requestAccess){Text(stringResource(R.string.grant_access))}
-                2->Direction.entries.forEach{direction->Choice(stringResource(when(direction){Direction.UP->R.string.up;Direction.DOWN->R.string.down;Direction.LEFT->R.string.left;Direction.RIGHT->R.string.right}),Action.entries,c.prefs.bindings.getValue(direction),{stringResource(it.label())}){action->c.settings{p->p.copy(bindings=p.bindings+(direction to action))}}}
-                3->{Toggle(R.string.include_videos,c.prefs.includeVideos){c.settings{p->p.copy(includeVideos=it)}};Toggle(R.string.include_screenshots,c.prefs.includeScreenshots){c.settings{p->p.copy(includeScreenshots=it)}};Toggle(R.string.include_recordings,c.prefs.includeRecordings){c.settings{p->p.copy(includeRecordings=it)}}}
-                4->{Toggle(R.string.system_favorites,c.prefs.systemFavorites){c.settings{p->p.copy(systemFavorites=it)}};Toggle(R.string.quick_albums,c.prefs.quickAlbums){c.settings{p->p.copy(quickAlbums=it)}}}
-                5->{Toggle(R.string.autoplay,c.prefs.autoplay){c.settings{p->p.copy(autoplay=it)}};Toggle(R.string.audio,c.prefs.audio){c.settings{p->p.copy(audio=it)}};Toggle(R.string.haptics,c.prefs.haptics){c.settings{p->p.copy(haptics=it)}}}
-                6->{Toggle(R.string.achievement_display,c.prefs.achievements){c.settings{p->p.copy(achievements=it)}};Toggle(R.string.congratulations,c.prefs.congratulations){c.settings{p->p.copy(congratulations=it)}}}
+            val labels=listOf(R.string.appearance,R.string.access,R.string.sorting,R.string.mode,R.string.album_favorites,R.string.playback,R.string.achievements,R.string.notifications)
+            Text(stringResource(labels[step]),style=MaterialTheme.typography.titleLarge)
+            LinearProgressIndicator(progress={(step+1)/8f},modifier=Modifier.fillMaxWidth().padding(vertical=10.dp))
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                when(step){
+                    0->{
+                        Text(stringResource(R.string.language_english))
+                        Choice(stringResource(R.string.theme),Theme.entries,p.theme,{stringResource(when(it){Theme.SYSTEM->R.string.system;Theme.LIGHT->R.string.light;Theme.AMOLED->R.string.amoled})}){c.settings{a->a.copy(theme=it)}}
+                        Text(stringResource(R.string.accent));Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){listOf(0xff26b96a,0xff409cff,0xffff9f0a,0xfff472b6,0xffa78bfa).forEach{color->Box(Modifier.size(38.dp).background(Color(color),androidx.compose.foundation.shape.CircleShape).border(if(p.accent==color)3.dp else 0.dp,MaterialTheme.colorScheme.onSurface,androidx.compose.foundation.shape.CircleShape).clickable{c.settings{it.copy(accent=color)}})}}
+                    }
+                    1->{Button(requestAccess){Text(stringResource(R.string.grant_access))};Text(p.source);OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))};Toggle(R.string.recursive,p.recursive){c.settings{a->a.copy(recursive=it)}}}
+                    2->{Direction.entries.forEach{direction->Choice(stringResource(when(direction){Direction.UP->R.string.up;Direction.DOWN->R.string.down;Direction.LEFT->R.string.left;Direction.RIGHT->R.string.right}),Action.entries,p.bindings.getValue(direction),{stringResource(it.label())}){action->c.settings{a->a.copy(bindings=a.bindings+(direction to action))}}};PracticeCard(c)}
+                    3->{
+                        Choice(stringResource(R.string.mode),Mode.entries,p.mode,{stringResource(it.label())}){c.settings{a->a.copy(mode=it)}}
+                        if(p.mode==Mode.BATCH)NumberField(R.string.batch_size,p.batchSize){value->c.settings{it.copy(batchSize=value)}}
+                        Choice(stringResource(R.string.asset_order),Order.entries,p.assetOrder,{stringResource(it.label())}){c.settings{a->a.copy(assetOrder=it)}}
+                        Choice(stringResource(R.string.catalog_order),CatalogOrder.entries,p.catalogOrder,{stringResource(it.label())}){c.settings{a->a.copy(catalogOrder=it)}}
+                        Toggle(R.string.include_videos,p.includeVideos){c.settings{a->a.copy(includeVideos=it)}}
+                        Toggle(R.string.include_screenshots,p.includeScreenshots){c.settings{a->a.copy(includeScreenshots=it)}}
+                        Toggle(R.string.include_recordings,p.includeRecordings){c.settings{a->a.copy(includeRecordings=it)}}
+                    }
+                    4->{Toggle(R.string.system_favorites,p.systemFavorites){c.settings{a->a.copy(systemFavorites=it)}};Toggle(R.string.favorite_counts,p.favoriteCounts){c.settings{a->a.copy(favoriteCounts=it)}};Toggle(R.string.quick_albums,p.quickAlbums){c.settings{a->a.copy(quickAlbums=it)}}}
+                    5->{
+                        Toggle(R.string.show_date,p.creationDate){c.settings{a->a.copy(creationDate=it)}}
+                        Toggle(R.string.show_size,p.fileSize){c.settings{a->a.copy(fileSize=it)}}
+                        Toggle(R.string.show_filename,p.filename){c.settings{a->a.copy(filename=it)}}
+                        Toggle(R.string.autoplay,p.autoplay){c.settings{a->a.copy(autoplay=it)}};Toggle(R.string.audio,p.audio){c.settings{a->a.copy(audio=it)}}
+                        Toggle(R.string.loop,p.loop){c.settings{a->a.copy(loop=it)}};Toggle(R.string.always_scrubber,p.alwaysScrubber){c.settings{a->a.copy(alwaysScrubber=it)}}
+                        Toggle(R.string.auto_advance,p.autoAdvance){c.settings{a->a.copy(autoAdvance=it)}};Toggle(R.string.haptics,p.haptics){c.settings{a->a.copy(haptics=it)}}
+                    }
+                    6->{Toggle(R.string.achievement_display,p.achievements){c.settings{a->a.copy(achievements=it)}};Toggle(R.string.achievement_animations,p.achievementAnimation){c.settings{a->a.copy(achievementAnimation=it)}};Toggle(R.string.congratulations,p.congratulations){c.settings{a->a.copy(congratulations=it)}}}
+                    7->{Toggle(R.string.notification_enabled,p.notificationEnabled){enabled->c.settings{a->a.copy(notificationEnabled=enabled)};if(enabled&&android.os.Build.VERSION.SDK_INT>=33)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)};NumberField(R.string.notification_threshold,p.notificationThreshold,min=0){v->c.settings{it.copy(notificationThreshold=v)}};NumberField(R.string.frequency,p.notificationFrequencyDays,max=365){v->c.settings{it.copy(notificationFrequencyDays=v)}};Text(stringResource(R.string.approximate),style=MaterialTheme.typography.bodySmall)}
+                }
             }
-            Row{if(step>0)TextButton({step--}){Text(stringResource(R.string.back))};Button({if(step>=6)finish()else step++}){Text(stringResource(R.string.continue_label))}}
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                TextButton({if(step>0)step-- else customize=false}){Text(stringResource(R.string.back))}
+                TextButton({if(step==7)finish()else step++}){Text(stringResource(R.string.skip))}
+                Button({if(step==7)finish()else step++}){Text(stringResource(R.string.continue_label))}
+            }
         }
     }
 }

@@ -70,7 +70,7 @@ struct SwipeRoot:View{
                         case .statistics: Statistics(model:model)
                         case .settings: SettingsView(model:model,wizard:{wizard=true})
                         case .guide: GuideView(model:model)
-                        case .history: ScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption)}}}.padding()}
+                        case .history: ScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();VStack(alignment:.trailing){Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption);if row.undone||row.invalidated{Text(L(row.undone ? "action_undone":"undo_unavailable")).font(.caption)}}}}}.padding()}
                         case .achievements: AchievementsView(model:model)
                         }
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -152,7 +152,7 @@ struct HomeView:View{
                     Menu{ForEach(CatalogOrder.allCases,id:\.self){order in Button(L(order.rawValue)){model.update{$0.catalogOrder=order}}}}label:{Text(L(model.preferences.catalogOrder.rawValue))}
                     IconButton(mark:model.preferences.grid ? .list:.grid,label:L(model.preferences.grid ? "list":"grid")){model.update{$0.grid.toggle()}}
                 }
-                if model.preferences.mode == .size && model.scoped.contains(where:{$0.bytes==nil}){Text(L("size_incomplete")).font(.caption).foregroundStyle(.secondary)}
+                if model.preferences.mode == .size && model.scoped.contains(where:{$0.bytes==nil}){VStack(alignment:.leading){Text(L("size_incomplete")).font(.caption).foregroundStyle(.secondary);if model.sizeChecking{HStack{ProgressView(value:Double(model.sizeProgress)/Double(max(1,model.sizeTotal)));Button(L("cancel")){model.cancelSizeCheck()}}}else{Button(L("check_local_sizes")){model.checkNextSizes()}.disabled(!model.scoped.contains{ $0.bytes==nil && model.localAvailability[$0.id] != false })}}}
                 ScrollView{
                     if model.catalogs.isEmpty && !model.syncing{Text(L("no_media")).padding()}
                     let visible=model.catalogs.filter{!model.preferences.hideCompleted || !$0.complete}
@@ -234,7 +234,8 @@ struct Viewer:View{
                 Spacer()
                 IconButton(mark:.undo,label:L("undo")){model.undo()}.disabled(model.busy)
             }
-            if let row=model.current{
+            if model.shufflePaused && model.current != nil{Spacer();Text(L("session_limit"));Button(L("continue_label")){model.restartShuffleLimit()}.buttonStyle(.borderedProminent);Button(L("back")){model.exit()};Spacer()}
+            else if let row=model.current{
                 HStack{
                     if model.preferences.creationDate{Text(row.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date"))}
                     if model.preferences.fileSize{Text(byteText(row.bytes))}
@@ -249,7 +250,8 @@ struct Viewer:View{
                             .offset(translation)
                             .rotationEffect(.degrees(reduceMotion ? 0:translation.width/45))
                             .gesture(DragGesture(minimumDistance:16).onChanged{value in if mediaZoom<=1{translation=value.translation}}.onEnded{value in
-                                let threshold=geo.size.width*(model.preferences.sensitivity == .easy ? 0.13:model.preferences.sensitivity == .strict ? 0.33:0.22)
+                                let horizontal=abs(value.translation.width)>=abs(value.translation.height)
+                                let threshold=(horizontal ? geo.size.width:geo.size.height)*(model.preferences.sensitivity == .easy ? 0.13:model.preferences.sensitivity == .strict ? 0.33:0.22)
                                 if mediaZoom<=1 && max(abs(value.translation.width),abs(value.translation.height))>=threshold{perform(mapped(value.translation))}
                                 withAnimation(reduceMotion ? nil:.spring(response:0.28,dampingFraction:0.8)){translation = .zero}
                             })
@@ -285,6 +287,7 @@ struct Viewer:View{
         return model.preferences.bindings[d] ?? .none
     }
     func perform(_ action:SortAction){
+        if model.shufflePaused||model.busy{return}
         if action == .album{model.albums=model.photos.albums();albumPicker=true}else{model.action(action)}
     }
 }
@@ -501,7 +504,7 @@ struct TrashView:View{
             else{
                 HStack{let photos=model.pending.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
                     VStack(alignment:.leading){Text(String(format:L("story_photos"),photos));Text(String(format:L("story_videos"),model.pending.count-photos))}
-                    Spacer();let total=byteText(model.pending.compactMap(\.bytes).reduce(0,+));Text(model.pending.contains(where:{$0.bytes==nil}) ? String(format:L("partial_size"),total):total);Button(L("clear_queue")){clear=true}
+                    Spacer();let total=byteText(model.pending.compactMap(\.bytes).reduce(0,+));Text(model.pending.contains(where:{$0.bytes==nil}) ? String(format:L("partial_size"),total):total);Button(L("clear_queue")){clear=true}.disabled(model.busy)
                 }
                 ScrollView(.horizontal,showsIndicators:false){HStack{Button(L("all")){selectedPeriod=nil}.buttonStyle(.bordered);ForEach(groups,id:\.0){name,_ in Button(name){selectedPeriod=name}.buttonStyle(.bordered).tint(selectedPeriod==name ? Color(rgb:model.preferences.accent):.secondary)}}}
                 ScrollView{LazyVStack(alignment:.leading){
@@ -511,7 +514,7 @@ struct TrashView:View{
                             ForEach(items){row in
                                 ZStack(alignment:.topTrailing){
                                     PhotoThumbnail(id:row.id,library:model.photos).frame(height:110).onTapGesture{if row.present{preview=row}};if !row.present{Text(L("limited")).font(.caption).frame(maxHeight:.infinity,alignment:.bottom)}
-                                    IconButton(mark:.close,label:L("cancel_mark")){model.cancelMark(row)}.background(.thinMaterial).clipShape(Circle())
+                                    IconButton(mark:.close,label:L("cancel_mark")){model.cancelMark(row)}.disabled(model.busy).background(.thinMaterial).clipShape(Circle())
                                 }
                             }
                         }
@@ -543,15 +546,31 @@ struct Statistics:View{
         }.padding()}
     }
 }
-struct GuideView:View{
+struct PracticeCard:View{
     @ObservedObject var model:AppModel
     @State var action:SortAction?
     var body:some View{
+        RoundedRectangle(cornerRadius:12).fill(.primary.opacity(0.08)).frame(height:160)
+            .overlay(VStack{if let action{AppIcon(mark:action.icon,label:action.label,color:action.tint).frame(width:44,height:44)};Text(action?.label ?? L("practice_card"))})
+            .gesture(DragGesture().onEnded{value in
+                let move=value.translation
+                if max(abs(move.width),abs(move.height))>40{
+                    let direction:Direction=abs(move.width)>abs(move.height) ? (move.width>0 ? .right:.left):(move.height>0 ? .down:.up)
+                    action=model.preferences.bindings[direction]
+                }
+            })
+    }
+}
+struct GuideView:View{
+    @ObservedObject var model:AppModel
+    var body:some View{
         ScrollView{VStack(spacing:16){
+            PracticeCard(model:model)
             Text(L("guide_copy"))
-            RoundedRectangle(cornerRadius:12).fill(.primary.opacity(0.08)).frame(height:160)
-                .overlay(Text(action?.label ?? L("practice_card")))
-                .gesture(DragGesture().onEnded{v in let x=v.translation.width,y=v.translation.height;if max(abs(x),abs(y))>45{action=model.preferences.bindings[abs(x)>abs(y) ? (x>0 ? .right:.left):(y>0 ? .down:.up)]}})
+            ForEach(Direction.allCases,id:\.self){direction in
+                let action=model.preferences.bindings[direction] ?? .none
+                HStack{AppIcon(mark:action.icon,label:action.label);Text(L(direction.rawValue)+" · "+action.label);Spacer()}
+            }
         }.padding()}
     }
 }

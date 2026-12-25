@@ -23,9 +23,7 @@ struct LocalAnalysis {
             await progress(index,candidates.count)
             if let old=cached(row),let hash=old.digest,let bytes=old.verifiedBytes{groups[hash,default:[]].append(candidate(row,bytes:bytes,sync:sync,albumMembership:true));continue}
             guard let asset=library.asset(row.id)else{unreadable+=1;continue}
-            let resources=PHAssetResource.assetResources(for:asset).filter{
-                [.photo,.video,.alternatePhoto,.pairedVideo,.fullSizePhoto,.fullSizeVideo].contains($0.type)
-            }
+            let resources=library.mediaResources(asset)
             guard !resources.isEmpty else{unreadable+=1;continue}
             do{
                 var pieces=[String]();var size:Int64=0

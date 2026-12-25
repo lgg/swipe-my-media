@@ -14,6 +14,12 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import io.github.lgg.swipemymedia.ui.*
 
 class MainActivity: ComponentActivity() {
@@ -54,7 +60,7 @@ class MainActivity: ComponentActivity() {
             }
             val requestAccess={permissions.launch(mediaPermissions())}
             SwipeTheme(controller.prefs) {
-                SwipeApp(controller,access,requestAccess,native,{directory.launch(null)})
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)){SwipeApp(controller,access,requestAccess,native,{directory.launch(null)})}
             }
         }
         controller.setAccess(fullAccess())

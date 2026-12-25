@@ -14,6 +14,8 @@ struct Preferences: Codable {
     var bindings = MediaRules.defaultBindings
     var mode = CatalogMode.month
     var batchSize = 50
+    var shuffleLimitCount=0
+    var shuffleLimitMinutes=0
     var catalogOrder = CatalogOrder.oldest
     var assetOrder = AssetOrder.oldest
     var grid = true
@@ -49,7 +51,7 @@ struct Preferences: Codable {
     var notificationMinute = 13*60
     var onboarded = false
     var valid: Bool {
-        batchSize > 0 && notificationThreshold >= 0 && notificationFrequencyDays > 0 &&
+        batchSize > 0 && shuffleLimitCount>=0 && (0...1440).contains(shuffleLimitMinutes) && notificationThreshold >= 0 && notificationFrequencyDays > 0 &&
         (0..<1440).contains(notificationMinute) && sections.contains(.home) && Set(sections).count == sections.count &&
         Direction.allCases.allSatisfy{bindings[$0] != nil}
     }

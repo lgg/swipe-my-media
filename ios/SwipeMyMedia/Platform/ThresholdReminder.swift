@@ -21,7 +21,13 @@ enum ReminderSchedule{
         let request=BGAppRefreshTaskRequest(identifier:identifier)
         let calendar=Calendar.current
         var parts=DateComponents();parts.hour=preferences.notificationMinute/60;parts.minute=preferences.notificationMinute%60
-        request.earliestBeginDate=calendar.nextDate(after:Date(),matching:parts,matchingPolicy:.nextTime)
+        let now=Date()
+        let next=calendar.nextDate(after:now,matching:parts,matchingPolicy:.nextTime)
+        if let checked=UserDefaults.standard.object(forKey:"threshold.lastCheck") as? Date,
+           let earliest=calendar.date(byAdding:.day,value:preferences.notificationFrequencyDays,to:calendar.startOfDay(for:checked)),
+           let preferred=calendar.date(bySettingHour:preferences.notificationMinute/60,minute:preferences.notificationMinute%60,second:0,of:earliest),let next{
+            request.earliestBeginDate=max(next,preferred)
+        }else{request.earliestBeginDate=next}
         do{try BGTaskScheduler.shared.submit(request)}catch{}
     }
     static func run(_ task:BGAppRefreshTask){
@@ -29,7 +35,7 @@ enum ReminderSchedule{
             do{
                 let p=try PreferenceStore().read()
                 guard p.notificationEnabled else{task.setTaskCompleted(success:true);return}
-                configure(p)
+                defer{if let current=try? PreferenceStore().read(){configure(current)}}
                 guard PhotoLibrary.authorization == .authorized else{task.setTaskCompleted(success:true);return}
                 let auth=await UNUserNotificationCenter.current().notificationSettings()
                 guard auth.authorizationStatus == .authorized || auth.authorizationStatus == .provisional else{task.setTaskCompleted(success:true);return}
@@ -43,13 +49,22 @@ enum ReminderSchedule{
                         if p.eligibility.permits(row.media(sync:p.systemFavorites)) && (old==nil || old?.confirmedTrash==true || old?.decision==Decision.unsorted.rawValue){unsorted+=1}
                     }
                 }
-                let day=Calendar.current.dateComponents([.day],from:Date(timeIntervalSince1970:0),to:Date()).day ?? 0
-                let period=String(day/p.notificationFrequencyDays)
+                try Task.checkCancellation()
+                let latest=try PreferenceStore().read()
+                guard latest.notificationEnabled,latest.eligibility==p.eligibility,PhotoLibrary.authorization == .authorized else{task.setTaskCompleted(success:true);return}
                 let defaults=UserDefaults.standard
-                if MediaRules.thresholdAlert(unsorted:unsorted,threshold:p.notificationThreshold,adequateAccess:true,scanComplete:true,enabled:p.notificationEnabled,period:period,previousPeriod:defaults.string(forKey:"threshold.period")){
+                let calendar=Calendar.current
+                let day=calendar.startOfDay(for:Date())
+                func elapsed(_ key:String)->Bool{
+                    guard let prior=defaults.object(forKey:key) as? Date else{return true}
+                    return (calendar.dateComponents([.day],from:calendar.startOfDay(for:prior),to:day).day ?? 0)>=latest.notificationFrequencyDays
+                }
+                guard elapsed("threshold.lastCheck")else{task.setTaskCompleted(success:true);return}
+                defaults.set(day,forKey:"threshold.lastCheck")
+                if unsorted>latest.notificationThreshold && elapsed("threshold.lastAlert"){
                     let content=UNMutableNotificationContent();content.title=L("app_name");content.body=String(format:L("reminder_message"),unsorted);content.sound = .default
                     try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:identifier,content:content,trigger:nil))
-                    defaults.set(period,forKey:"threshold.period")
+                    defaults.set(day,forKey:"threshold.lastAlert")
                 }
                 task.setTaskCompleted(success:true)
             }catch{task.setTaskCompleted(success:false)}

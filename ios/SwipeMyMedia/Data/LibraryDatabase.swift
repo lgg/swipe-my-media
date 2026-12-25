@@ -46,6 +46,7 @@ struct HistoryRow: Codable, FetchableRecord, PersistableRecord, Identifiable {
     var nativeOperationID: String? = nil
     let eventTime: Int64
     var undone = false
+    var invalidated=false
 }
 struct OperationRow: Codable, FetchableRecord, PersistableRecord, Identifiable {
     static let databaseTableName = "operations"
@@ -99,7 +100,7 @@ final class LibraryDatabase {
                   id INTEGER PRIMARY KEY AUTOINCREMENT, assetId TEXT NOT NULL, action TEXT NOT NULL,
                   oldDecision TEXT NOT NULL, oldFavorite INTEGER NOT NULL, oldNativeFavorite INTEGER NOT NULL,
                   oldTrashPrior TEXT, catalog TEXT, oldSkipPosition INTEGER, oldSkipReviewed INTEGER NOT NULL,
-                  native INTEGER NOT NULL, nativeOperationID TEXT, eventTime INTEGER NOT NULL, undone INTEGER NOT NULL
+                  native INTEGER NOT NULL, nativeOperationID TEXT, eventTime INTEGER NOT NULL, undone INTEGER NOT NULL,invalidated INTEGER NOT NULL
                 );
                 CREATE INDEX history_undo ON history(undone,id);
                 CREATE TABLE queue (
@@ -165,7 +166,7 @@ final class LibraryDatabase {
         try queue.write{db in
             for id in missing{
                 if !fullAccess||hidden.contains(id){try db.execute(sql:"UPDATE assets SET present=0 WHERE id=?",arguments:[id])}
-                else{try db.execute(sql:"UPDATE assets SET present=0, decision='unsorted',trashPrior=NULL WHERE id=?",arguments:[id])}
+                else{try db.execute(sql:"UPDATE assets SET present=0, decision='unsorted',trashPrior=NULL WHERE id=?",arguments:[id]);try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[id]);try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[id])}
             }
         }
     }
@@ -237,6 +238,7 @@ final class LibraryDatabase {
             row.decision = row.trashPrior ?? Decision.unsorted.rawValue
             row.trashPrior = nil
             try row.save(db)
+            try db.execute(sql:"UPDATE history SET invalidated=1 WHERE id=(SELECT id FROM history WHERE assetId=? AND action='trash' AND undone=0 AND invalidated=0 ORDER BY id DESC LIMIT 1)",arguments:[id])
         }
     }
 
@@ -264,13 +266,15 @@ final class LibraryDatabase {
             try row.save(db)
             op.state = "confirmed"
             try op.save(db)
+            try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[assetID])
+            try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[assetID])
           }
         }
     }
 
     func undoLocal(_ historyID: Int64) throws {
         try queue.write { db in
-            guard var h = try HistoryRow.fetchOne(db, sql: "SELECT * FROM history WHERE undone=0 ORDER BY id DESC LIMIT 1"),
+            guard var h = try HistoryRow.fetchOne(db, sql: "SELECT * FROM history WHERE undone=0 AND invalidated=0 ORDER BY id DESC LIMIT 1"),
                   h.id == historyID, !h.native else { throw StateError.staleHistory }
             guard var current = try AssetRow.fetchOne(db, key: h.assetId), current.present, !current.confirmedTrash else { throw StateError.unavailable }
             switch SortAction(rawValue:h.action){
@@ -314,6 +318,7 @@ final class LibraryDatabase {
         try queue.write { db in
             for id in ids {
                 try db.execute(sql:"UPDATE assets SET decision='unsorted',trashPrior=NULL WHERE id=? AND present=1 AND confirmedTrash=0",arguments:[id])
+                if db.changesCount>0{try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[id]);try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[id])}
             }
         }
     }

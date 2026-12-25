@@ -28,6 +28,7 @@ android {
     buildFeatures { compose = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
     sourceSets["test"].resources.srcDir("../../shared/test-fixtures")
+    sourceSets["main"].assets.srcDir("../../licenses")
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {

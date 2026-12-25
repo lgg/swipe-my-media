@@ -19,6 +19,8 @@ data class Preferences(
     val bindings: Map<Direction, Action> = MediaRules.defaultBindings,
     val mode: Mode = Mode.MONTH,
     val batchSize: Int = 50,
+    val shuffleLimitCount:Int = 0,
+    val shuffleLimitMinutes:Int = 0,
     val catalogOrder: CatalogOrder = CatalogOrder.OLDEST,
     val assetOrder: Order = Order.OLDEST,
     val grid: Boolean = true,
@@ -62,12 +64,12 @@ class PreferenceStore(context: Context) {
     private val store=context.getSharedPreferences("settings",Context.MODE_PRIVATE)
     fun read(): Preferences = decode(store.getString("preferences",null))
     fun write(p: Preferences) {
-        require(p.batchSize > 0 && p.notificationThreshold >= 0 && p.notificationFrequencyDays > 0 && p.notificationMinute in 0..1439)
+        require(p.batchSize > 0 && p.shuffleLimitCount>=0 && p.shuffleLimitMinutes in 0..1440 && p.notificationThreshold >= 0 && p.notificationFrequencyDays > 0 && p.notificationMinute in 0..1439)
         require(Section.HOME in p.sections && p.sections.distinct() == p.sections)
         val data=JSONObject()
         data.put("theme",p.theme.name).put("accent",p.accent)
             .put("includeVideos",p.includeVideos).put("includeScreenshots",p.includeScreenshots).put("includeRecordings",p.includeRecordings)
-            .put("sensitivity",p.sensitivity.name).put("mode",p.mode.name).put("batchSize",p.batchSize)
+            .put("sensitivity",p.sensitivity.name).put("mode",p.mode.name).put("batchSize",p.batchSize).put("shuffleLimitCount",p.shuffleLimitCount).put("shuffleLimitMinutes",p.shuffleLimitMinutes)
             .put("catalogOrder",p.catalogOrder.name).put("assetOrder",p.assetOrder.name).put("grid",p.grid)
             .put("hideCompleted",p.hideCompleted).put("progress",p.progress).put("creationDate",p.creationDate)
             .put("fileSize",p.fileSize).put("filename",p.filename).put("actionButtons",p.actionButtons)
@@ -104,7 +106,7 @@ class PreferenceStore(context: Context) {
             theme=readEnum("theme",defaults.theme), accent=j.optLong("accent",defaults.accent),
             includeVideos=b("includeVideos",true),includeScreenshots=b("includeScreenshots",true),includeRecordings=b("includeRecordings",true),
             sensitivity=readEnum("sensitivity",defaults.sensitivity),bindings=bindings,
-            mode=readEnum("mode",defaults.mode),batchSize=j.optInt("batchSize",50).coerceAtLeast(1),
+            mode=readEnum("mode",defaults.mode),batchSize=j.optInt("batchSize",50).coerceAtLeast(1),shuffleLimitCount=j.optInt("shuffleLimitCount",0).coerceAtLeast(0),shuffleLimitMinutes=j.optInt("shuffleLimitMinutes",0).coerceIn(0,1440),
             catalogOrder=readEnum("catalogOrder",defaults.catalogOrder),assetOrder=readEnum("assetOrder",defaults.assetOrder),
             grid=b("grid",true),hideCompleted=b("hideCompleted",false),progress=b("progress",true),
             creationDate=b("creationDate",true),fileSize=b("fileSize",true),filename=b("filename",false),

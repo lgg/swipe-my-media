@@ -209,4 +209,15 @@
     <string name="duel_confirm">Mark the selected items for deletion, keep the other reviewed items, and leave skipped media unsorted.</string>
     <string name="proposed_trash">Proposed for deletion</string>
     <string name="unsorted">Unsorted</string>
+    <string name="language">Language</string>
+    <string name="language_english">English</string>
+    <string name="keep_settings">Keep current settings</string>
+    <string name="app_permissions">App permissions</string>
+    <string name="shuffle_count">Shuffle file limit (0 = unlimited)</string>
+    <string name="shuffle_minutes">Shuffle time limit in minutes (0 = unlimited)</string>
+    <string name="session_limit">Session limit reached</string>
+    <string name="action_undone">Undone</string>
+    <string name="undo_unavailable">No longer reversible</string>
+    <string name="trash_batch">This confirmation covers %1$d of %2$d accessible items. Confirm the remaining items separately.</string>
+    <string name="retry">Retry</string>
 </resources>
