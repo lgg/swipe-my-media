@@ -3,6 +3,7 @@ package io.github.lgg.swipemymedia.core
 import android.content.Context
 import org.json.JSONObject
 
+enum class PreferenceReset { SWIPES, NAVIGATION }
 enum class Theme { SYSTEM, LIGHT, AMOLED }
 enum class Sensitivity { EASY, STANDARD, STRICT }
 enum class CatalogOrder { OLDEST, NEWEST, FEWEST, MOST, LARGEST, SMALLEST, RANDOM }
@@ -58,6 +59,10 @@ data class Preferences(
     val notificationMinute: Int = 13*60,
     val onboarded: Boolean = false
 ) {
+    fun reset(target:PreferenceReset):Preferences=when(target){
+        PreferenceReset.SWIPES->copy(bindings=MediaRules.defaultBindings)
+        PreferenceReset.NAVIGATION->copy(bottomNavigation=Preferences().bottomNavigation,sections=Preferences().sections)
+    }
     val eligibility get() = Eligibility(includeVideos, includeScreenshots, includeRecordings)
 }
 class PreferenceStore(context: Context) {

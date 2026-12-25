@@ -20,3 +20,5 @@ Your decisions and statistics stay on your device.
 [License](LICENSE) · [Third-party notices](docs/THIRD_PARTY.md)
 
 Created by LGG.
+
+[Supported iOS installers and source links](docs/INSTALLERS.md)

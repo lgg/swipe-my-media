@@ -43,8 +43,9 @@ object Catalogs {
                 CatalogOrder.LARGEST,CatalogOrder.SMALLEST -> c.knownUnsortedBytes
                 CatalogOrder.RANDOM -> null
             }
+            val keys=catalogs.associate{it.id to value(it)}
             catalogs.sortedWith(Comparator { a,b ->
-                val x=value(a); val y=value(b)
+                val x=keys[a.id]; val y=keys[b.id]
                 when {
                     x==null && y==null -> a.id.compareTo(b.id)
                     x==null -> 1

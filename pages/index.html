@@ -13,7 +13,7 @@
 <main>
 <section class="hero">
 <img class="icon" src="app-icon.png" width="140" height="140" alt="Swipe My Media">
-<h1>Make room for the<br>memories that matter.</h1>
+<h1>Make room for the<br>memories that matter</h1>
 <p>Keep, organize and review your photos and videos with a swipe. Your media stays on your device.</p>
 <div class="version" id="version" role="status">Checking current release…</div>
 </section>
@@ -32,6 +32,13 @@
 <a id="livecontainer" class="primary" hidden>Install in LiveContainer</a>
 <div class="button-pair"><a id="altstore" class="secondary" hidden>Add in AltStore Classic</a><a id="sidestore" class="secondary" hidden>Add in SideStore</a></div>
 <a id="ipa" class="secondary" hidden>Download IPA</a>
+<details id="more-installers" hidden>
+<summary>More installers</summary>
+<div class="button-pair"><a id="feather" class="secondary" hidden>Add in Feather</a><a id="ksign" class="secondary" hidden>Add in Ksign</a><a id="nexstore" class="secondary" hidden>Add in NexStore</a><a id="ensign" class="secondary" hidden>Add in EnSign</a><a id="batsign" class="secondary" hidden>Add in BatSign</a><a id="signos" class="secondary" hidden>Add in SignOs</a></div>
+<p class="note">Feather also uses the scheme supported by RyukSign, SignOs and BatSign; SideStore shares its scheme with MultiStore. iOS may choose a different installed client when schemes overlap.</p>
+<a id="trollstore" class="secondary" hidden>Install in TrollStore</a>
+<p class="note">TrollStore must already be installed on compatible firmware. It is not supported on every iOS version.</p>
+</details>
 <label for="source">Source URL</label><div class="copy"><input id="source" readonly value="https://lgg.github.io/swipe-my-media/source.json"><button data-copy="source" type="button">Copy</button></div>
 <p class="note">If a client cannot open the install link, copy the URL or download the IPA and import it in your installer. Container and signing compatibility depends on your device and configuration.</p>
 </div>
@@ -40,5 +47,6 @@
 </section>
 <section class="values"><article><h3>Private by design</h3><p>Local processing, no advertising or account requirement.</p></article><article><h3>Stay in control</h3><p>Review marked media before using system trash.</p></article><article><h3>Made for your device</h3><p>Independent native apps for iOS and Android.</p></article></section>
 </main>
-<footer><span>Created by LGG</span><a href="https://github.com/lgg/swipe-my-media/blob/master/docs/PRIVACY.md">Privacy</a><a href="https://github.com/lgg/swipe-my-media/blob/master/LICENSE">License</a></footer>
+<footer><a class="star-cta" href="https://github.com/lgg/swipe-my-media">Star Project on GitHub</a>
+<div class="footer-links"><span class="credit">created by <a href="https://github.com/lgg">lgg</a></span><a href="https://github.com/lgg/swipe-my-media/blob/master/docs/PRIVACY.md">Privacy</a><a href="https://github.com/lgg/swipe-my-media/blob/master/LICENSE">License</a></div></footer>
 </body></html>

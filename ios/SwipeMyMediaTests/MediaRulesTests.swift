@@ -110,4 +110,47 @@ final class MediaRulesTests: XCTestCase {
         XCTAssertTrue(skipped.winners.isEmpty)
         XCTAssertTrue(skipped.selected.isEmpty)
     }
+
+    func testSessionProgressAfterSortSkipUndoAndArrival(){
+        let ids=["a","b","c","a"]
+        var decisions:[String:Decision]=["a":.kept,"b":.unsorted,"c":.unsorted]
+        XCTAssertEqual(MediaRules.sessionProgress(ids,decisions:decisions).processed,1)
+        decisions["new"] = .kept
+        XCTAssertEqual(MediaRules.sessionProgress(MediaRules.skip(ids,"b"),decisions:decisions).total,3)
+        decisions["b"] = .pending
+        XCTAssertEqual(MediaRules.sessionProgress(ids,decisions:decisions).processed,2)
+        decisions["b"] = .unsorted
+        XCTAssertEqual(MediaRules.sessionProgress(ids,decisions:decisions).processed,1)
+        decisions.removeValue(forKey:"a")
+        XCTAssertEqual(MediaRules.sessionProgress(ids,decisions:decisions).processed,0)
+        let defaults=Preferences()
+        XCTAssertTrue(defaults.progress && defaults.creationDate && defaults.fileSize && defaults.availability)
+        XCTAssertFalse(defaults.filename || defaults.actionButtons || defaults.quickAlbums)
+    }
+    func testRefreshGateCoalescesChanges(){
+        var gate=RefreshGate()
+        XCTAssertTrue(gate.request(authorized:true,occupied:false))
+        for _ in 0..<100{XCTAssertFalse(gate.request(authorized:true,occupied:true))}
+        XCTAssertTrue(gate.pending)
+        XCTAssertTrue(gate.request(authorized:true,occupied:false))
+        XCTAssertFalse(gate.pending)
+        gate.markPending()
+        XCTAssertFalse(gate.request(authorized:false,occupied:false))
+        XCTAssertFalse(gate.pending)
+        XCTAssertTrue(gate.request(authorized:true,occupied:false))
+    }
+
+    func testScreenshotArrivalMaintainsUniqueCatalogKeys() throws{
+        let initial=try fixture().assets
+        let shot=Media(id:"new-shot",created:1735164000000,bytes:1024,kind:.screenshot)
+        let next=initial+[shot]
+        for mode in CatalogMode.allCases{
+            let before=Catalogs.build(namespace:"test",assets:initial,mode:mode,batches:MediaRules.extendBatches([],initial.map(\.id),size:2))
+            let after=Catalogs.build(namespace:"test",assets:next,mode:mode,batches:MediaRules.extendBatches([],next.map(\.id),size:2))
+            XCTAssertEqual(Set(after.map(\.id)).count,after.count)
+            XCTAssertTrue(after.contains{catalog in catalog.assets.contains{$0.id==shot.id}})
+            XCTAssertTrue(Set(before.map(\.id)).isSubset(of:Set(after.map(\.id))))
+            XCTAssertEqual(Catalogs.ordered(after,order:.random).map(\.id),Catalogs.ordered(after,order:.random).map(\.id))
+        }
+    }
 }

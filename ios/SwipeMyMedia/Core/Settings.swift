@@ -6,7 +6,14 @@ enum CatalogOrder: String, Codable, CaseIterable { case oldest, newest, fewest, 
 enum AlbumOrder: String, Codable, CaseIterable { case recent, alphabetical }
 enum Section: String, Codable, CaseIterable { case home, deletionQueue, statistics, settings, guide, history, achievements }
 
+enum PreferenceReset { case swipes, navigation }
 struct Preferences: Codable {
+    mutating func reset(_ target:PreferenceReset){
+        switch target{
+        case .swipes: bindings=MediaRules.defaultBindings
+        case .navigation: bottomNavigation=Preferences().bottomNavigation;sections=Preferences().sections
+        }
+    }
     var theme = Theme.system
     var accent: UInt32 = 0x26B96A
     var eligibility = Eligibility()

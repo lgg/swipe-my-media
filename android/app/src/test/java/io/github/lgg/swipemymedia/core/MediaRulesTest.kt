@@ -91,4 +91,43 @@ class MediaRulesTest {
         assertTrue(skipped.selected.isEmpty())
         assertTrue(skipped.winners.isEmpty())
     }
+
+    @Test fun sessionProgressTracksDecisionsNotSkippedOrNewMedia(){
+        val members=listOf("a","b","c","a")
+        val initial=mapOf("a" to Decision.KEPT,"b" to Decision.UNSORTED,"c" to Decision.UNSORTED)
+        assertEquals(MediaRules.Progress(1,3,false),MediaRules.sessionProgress(members,initial))
+        assertEquals(MediaRules.Progress(1,3,false),MediaRules.sessionProgress(MediaRules.skip(members,"b"),initial+("new" to Decision.KEPT)))
+        assertEquals(MediaRules.Progress(2,3,false),MediaRules.sessionProgress(members,initial+("b" to Decision.PENDING)))
+        assertEquals(MediaRules.Progress(1,3,false),MediaRules.sessionProgress(members,initial- "a"+("b" to Decision.PENDING)))
+        assertEquals(MediaRules.Progress(0,3,false),MediaRules.sessionProgress(members,initial+("a" to Decision.UNSORTED)))
+        val defaults=Preferences()
+        assertTrue(defaults.progress&&defaults.creationDate&&defaults.fileSize)
+        assertFalse(defaults.filename||defaults.actionButtons||defaults.quickAlbums)
+    }
+    @Test fun refreshGateCoalescesRapidEventsAndPermissionTransitions(){
+        val gate=RefreshGate()
+        assertTrue(gate.request(true,false))
+        repeat(100){assertFalse(gate.request(true,true))}
+        assertTrue(gate.pending)
+        assertFalse(gate.request(true,true))
+        assertTrue(gate.request(true,false))
+        assertFalse(gate.pending)
+        gate.defer()
+        assertFalse(gate.request(false,false))
+        assertFalse(gate.pending)
+        assertTrue(gate.request(true,false))
+    }
+
+    @Test fun screenshotArrivalDoesNotDuplicateCatalogKeys(){
+        val initial=assets()
+        val shot=Media("new-shot",1735164000000L,1024,Kind.SCREENSHOT)
+        val next=initial+shot
+        for(mode in Mode.entries){
+            val before=Catalogs.build("test",initial,mode,MediaRules.extendBatches(emptyList(),initial.map{it.id},2))
+            val after=Catalogs.build("test",next,mode,MediaRules.extendBatches(emptyList(),next.map{it.id},2))
+            assertEquals(after.size,after.map{it.id}.toSet().size)
+            assertTrue(after.any{it.assets.any{a->a.id==shot.id}})
+            assertTrue(before.map{it.id}.toSet().all{key->after.any{it.id==key}})
+        }
+    }
 }

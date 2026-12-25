@@ -67,6 +67,19 @@ class ContractTests(unittest.TestCase):
             self.assertIn(file, script)
         self.assertIn("encodeURIComponent", script)
 
+    def test_issue4_web_and_localized_wizard_contract(self):
+        page=(ROOT / "pages/index.html").read_text(encoding="utf-8")
+        self.assertIn("memories that matter</h1>", page)
+        self.assertIn('created by <a href="https://github.com/lgg">lgg</a>', page)
+        self.assertIn("Star Project on GitHub", page)
+        keys={"welcome_description","welcome_defaults","welcome_customize","welcome_keep","wizard_demo","wizard_swipes","wizard_catalogs","finish_setup","reset_gestures_prompt","reset_navigation_prompt","review_sorted","unknown_filename"}
+        keys.update("wizard_"+step+"_description" for step in ("appearance","access","swipes","catalogs","albums","playback","achievements","notifications"))
+        root=ET.parse(ROOT / "android/app/src/main/res/values/strings.xml").getroot()
+        android={n.attrib["name"] for n in root if n.tag=="string"}
+        ios=set(re.findall(r'^"([^"]+)"\s*=', (ROOT / "ios/SwipeMyMedia/en.lproj/Localizable.strings").read_text(encoding="utf-8"),re.M))
+        self.assertFalse(keys-android)
+        self.assertFalse(keys-ios)
+
     def test_release_gates_and_signing_configuration(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         release = (ROOT / ".github/workflows/release.yml").read_text()

@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -65,10 +66,26 @@ import androidx.compose.ui.text.input.KeyboardType
 @Composable fun SwipeTheme(prefs:Preferences,content:@Composable () -> Unit){
     val dark=when(prefs.theme){Theme.SYSTEM->isSystemInDarkTheme();Theme.AMOLED->true;Theme.LIGHT->false}
     val accent=Color(prefs.accent)
-    MaterialTheme(colorScheme=if(dark)darkColorScheme(primary=accent,background=Color.Black,surface=Color(0xff18181b),
-        onBackground=Color(0xffe7e7e7),onSurface=Color(0xffe7e7e7),onPrimary=Color.Black)
-        else lightColorScheme(primary=accent,background=Color(0xfffafafa),surface=Color.White,onBackground=Color(0xff18181b),onSurface=Color(0xff18181b),onPrimary=Color.Black),
-        content=content)
+    // Keep the selected palette swatch; darken only interactive foregrounds on light surfaces.
+    val foregroundAccent=if(dark)accent else readableAccent(accent)
+    val scheme=if(dark)darkColorScheme(primary=foregroundAccent,background=Color.Black,surface=Color(0xff18181b),
+        onBackground=Color(0xffe7e7e7),onSurface=Color(0xffe7e7e7),onPrimary=Color.Black,
+        secondaryContainer=Color(0xff303038),onSecondaryContainer=Color(0xffe7e7e7),
+        onSurfaceVariant=Color(0xffb7b7bf))
+        else lightColorScheme(primary=foregroundAccent,background=Color(0xfffafafa),surface=Color.White,onBackground=Color(0xff18181b),onSurface=Color(0xff18181b),onPrimary=Color.White,
+        secondaryContainer=Color(0xffe6e7ea),onSecondaryContainer=Color(0xff18181b),
+        onSurfaceVariant=Color(0xff494950))
+    MaterialTheme(colorScheme=scheme){
+        // MaterialTheme alone does not provide LocalContentColor for bare layouts.
+        Surface(color=scheme.background,contentColor=scheme.onBackground,modifier=Modifier.fillMaxSize(),content=content)
+    }
+}
+internal fun readableAccent(accent:Color):Color {
+    var color=accent
+    while((1.05f)/(color.luminance()+0.05f)<4.8f){
+        color=Color(color.red*0.9f,color.green*0.9f,color.blue*0.9f)
+    }
+    return color
 }
 fun Section.label()=when(this){Section.HOME->R.string.home;Section.DELETION_QUEUE->R.string.deletion_queue;Section.STATISTICS->R.string.statistics;Section.SETTINGS->R.string.settings;Section.GUIDE->R.string.guide;Section.HISTORY->R.string.history;Section.ACHIEVEMENTS->R.string.achievements}
 fun Section.icon()=when(this){Section.HOME->Mark.HOME;Section.DELETION_QUEUE->Mark.TRASH;Section.STATISTICS->Mark.STATS;Section.SETTINGS->Mark.SETTINGS;Section.GUIDE->Mark.GUIDE;Section.HISTORY->Mark.HISTORY;Section.ACHIEVEMENTS->Mark.AWARD}
@@ -79,7 +96,7 @@ fun Scope.label()=when(this){Scope.ALL->R.string.all;Scope.SCREENSHOTS->R.string
 fun Mode.label()=when(this){Mode.MONTH->R.string.month;Mode.SIZE->R.string.size;Mode.BATCH->R.string.batch;Mode.ALL->R.string.ungrouped}
 fun Order.label()=when(this){Order.OLDEST->R.string.oldest;Order.NEWEST->R.string.newest;Order.LARGEST->R.string.largest;Order.SMALLEST->R.string.smallest;Order.RANDOM->R.string.random}
 fun CatalogOrder.label()=when(this){CatalogOrder.OLDEST->R.string.oldest;CatalogOrder.NEWEST->R.string.newest;CatalogOrder.LARGEST->R.string.largest;CatalogOrder.SMALLEST->R.string.smallest;CatalogOrder.FEWEST->R.string.fewest;CatalogOrder.MOST->R.string.most;CatalogOrder.RANDOM->R.string.random}
-@Composable fun SmallIcon(mark:Mark,label:Int,enabled:Boolean=true,click:()->Unit){IconButton(onClick=click,enabled=enabled){AppIcon(mark,stringResource(label),color=if(enabled)LocalContentColor.current else Color.Gray)}}
+@Composable fun SmallIcon(mark:Mark,label:Int,enabled:Boolean=true,click:()->Unit){IconButton(onClick=click,enabled=enabled){AppIcon(mark,stringResource(label),color=LocalContentColor.current)}}
 fun knownVolume(rows:List<io.github.lgg.swipemymedia.data.LifetimeRow>):Long? {
     val trashed=rows.filter{it.trashed}
     return if(trashed.isNotEmpty()&&trashed.none{it.trashBytes!=null})null else trashed.sumOf{it.trashBytes?:0}
@@ -125,10 +142,13 @@ fun bytesText(value:Long?):String?=value?.let{
     LaunchedEffect(c.rows,c.pending,c.scanComplete,c.prefs.includeVideos,c.prefs.includeScreenshots,c.prefs.includeRecordings){c.checkCompletion(access)}
     if(!c.prefs.onboarded || wizard){
         Wizard(c,requestAccess,chooseDirectory){c.settings{it.copy(onboarded=true)};wizard=false}
+        ProblemDialog(c)
         return
     }
     Box(Modifier.fillMaxSize()){
-    if(c.reviewSorted!=null){
+    if(!access&&(c.activeCatalog!=null||c.reviewSorted!=null)){
+        Column(Modifier.fillMaxSize().padding(24.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.access));Button(requestAccess){Text(stringResource(R.string.grant_access))};TextButton({c.exit();c.reviewSorted=null}){Text(stringResource(R.string.back))}}
+    }else if(c.reviewSorted!=null){
         SortedReview(c,c.reviewSorted!!){c.reviewSorted=null}
     }else if(analysisMode!=null){
         AnalysisReview(c,analysisMode!!){analysisMode=null}
@@ -137,19 +157,13 @@ fun bytesText(value:Long?):String?=value?.let{
     }else{
         Scaffold(
             topBar={
-                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
-                    Text(stringResource(c.section.label()),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
-                    if(!c.prefs.bottomNavigation)c.prefs.sections.forEach{section->SmallIcon(section.icon(),section.label()){c.section=section}}
-                    var menu by remember{mutableStateOf(false)}
-                    Box{SmallIcon(Mark.MORE,R.string.overflow){menu=true}
-                        DropdownMenu(menu,{menu=false}){Section.entries.forEach{section->DropdownMenuItem(text={Text(stringResource(section.label()))},onClick={c.section=section;menu=false})}}
-                    }
-                }
+                if(c.section!=Section.HOME || !access)SectionHeader(c)
             },
             bottomBar={if(c.prefs.bottomNavigation)NavigationBar(containerColor=MaterialTheme.colorScheme.surface){
                 c.prefs.sections.forEach{section->NavigationBarItem(
                     selected=c.section==section,onClick={c.section=section},icon={AppIcon(section.icon(),stringResource(section.label()))},
-                    label={Text(stringResource(section.label()))},alwaysShowLabel=false)
+                    label={Text(stringResource(section.label()))},alwaysShowLabel=false,
+                    colors=NavigationBarItemDefaults.colors(selectedIconColor=MaterialTheme.colorScheme.onSecondaryContainer,selectedTextColor=MaterialTheme.colorScheme.onSurface,indicatorColor=MaterialTheme.colorScheme.secondaryContainer,unselectedIconColor=MaterialTheme.colorScheme.onSurfaceVariant))
                 }
             }}
         ){padding->
@@ -176,14 +190,32 @@ fun bytesText(value:Long?):String?=value?.let{
     if(c.celebrate)AlertDialog(onDismissRequest={c.celebrate=false},title={Text(stringResource(R.string.library_complete))},confirmButton={if(c.prefs.stories)TextButton({c.offerStory()}){Text(stringResource(R.string.share))}else TextButton({c.celebrate=false}){Text(stringResource(R.string.dismiss))}},dismissButton={TextButton({c.celebrate=false}){Text(stringResource(R.string.dismiss))}})
     if(c.story)StoryDialog(c){c.story=false}
     if(c.stopStoryPrompt&&!c.story&&!c.celebrate)AlertDialog(onDismissRequest={c.stopStoryPrompt=false},text={Text(stringResource(R.string.stop_story))},confirmButton={TextButton({c.settings{it.copy(stories=false)};c.stopStoryPrompt=false}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({c.stopStoryPrompt=false}){Text(stringResource(R.string.cancel))}})
+    ProblemDialog(c)
+}
+@Composable private fun ProblemDialog(c:AppController){
     c.problem?.let{message->AlertDialog(onDismissRequest={c.problem=null},text={Text(stringResource(message))},confirmButton={TextButton({c.problem=null}){Text(stringResource(R.string.dismiss))}})}
+}
+@Composable private fun SectionHeader(c:AppController){
+    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(stringResource(c.section.label()),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+                    if(!c.prefs.bottomNavigation)c.prefs.sections.forEach{section->SmallIcon(section.icon(),section.label()){c.section=section}}
+                    var menu by remember{mutableStateOf(false)}
+                    Box{SmallIcon(Mark.MORE,R.string.overflow){menu=true}
+                        DropdownMenu(menu,{menu=false}){Section.entries.forEach{section->DropdownMenuItem(text={Text(stringResource(section.label()))},onClick={c.section=section;menu=false})}}
+                    }
+                }
 }
 @Composable fun Home(c:AppController,analysis:(Boolean)->Unit){
     val overall=MediaRules.progress(c.media,c.pending.size,c.scanComplete,c.adequateAccess)
     val ratio=if(overall.total==0)0f else overall.processed.toFloat()/overall.total
     val catalogs=c.catalogs.filter{!c.prefs.hideCompleted || !it.complete}
     var scopePrompt by remember{mutableStateOf<Scope?>(null)}
-    Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
+    LazyVerticalGrid(columns=if(c.prefs.grid)GridCells.Adaptive(150.dp)else GridCells.Fixed(1),
+        modifier=Modifier.fillMaxSize().padding(horizontal=12.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        item(key="home-header",span={GridItemSpan(maxLineSpan)}){
+        Column(Modifier.fillMaxWidth()){
+        SectionHeader(c)
         LinearProgressIndicator(progress={ratio},modifier=Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(8.dp)))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
             Text(stringResource(R.string.percent,(ratio*100).toInt()));Text(stringResource(R.string.count_total,overall.processed,overall.total))
@@ -216,25 +248,28 @@ fun bytesText(value:Long?):String?=value?.let{
             SmallIcon(if(c.prefs.grid)Mark.LIST else Mark.GRID,if(c.prefs.grid)R.string.list else R.string.grid){c.settings{it.copy(grid=!it.grid)}}
         }
         if(catalogs.isEmpty()&&!c.syncing)Text(stringResource(R.string.no_media),Modifier.padding(20.dp))
-        LazyVerticalGrid(columns=if(c.prefs.grid)GridCells.Adaptive(150.dp)else GridCells.Fixed(1),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        }
+        }
             var completedSection=false
             catalogs.forEach{catalog->
                 if(catalog.complete&&!completedSection){completedSection=true;item(span={GridItemSpan(maxLineSpan)},key="completed-section"){Text(stringResource(R.string.completed),style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=6.dp))}}
                 item(key=catalog.id){
                 Card(onClick={if(catalog.complete)c.reviewSorted=catalog else c.start(catalog)}){
                     Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        val cover=c.rows.firstOrNull{row->row.id==catalog.assets.firstOrNull()?.id}
+                        val cover=catalog.assets.firstOrNull()?.id?.let(c::rowFor)
                         if(cover!=null && c.prefs.grid)Thumbnail(cover,Modifier.fillMaxWidth().height(100.dp))
                         Text(catalog.title(),style=MaterialTheme.typography.titleMedium)
-                        Text(stringResource(R.string.count_total,catalog.unsorted,catalog.assets.size),style=MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                            Text(stringResource(R.string.count_total,catalog.unsorted,catalog.assets.size),style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f))
+                            if(!catalog.complete && catalog.unsorted<catalog.assets.size)
+                                SmallIcon(Mark.HISTORY,R.string.review_sorted){c.reviewSorted=catalog}
+                        }
                         LinearProgressIndicator(progress={if(catalog.assets.isEmpty())0f else 1f-catalog.unsorted.toFloat()/catalog.assets.size},modifier=Modifier.fillMaxWidth())
                         if(catalog.complete)Text(stringResource(R.string.completed),style=MaterialTheme.typography.labelSmall)
-                        else if(catalog.assets.any{it.decision!=Decision.UNSORTED})TextButton({c.reviewSorted=catalog}){Text(stringResource(R.string.sorted))}
                     }
                 }
             }
             }
-        }
     }
     scopePrompt?.let{scope->AlertDialog(onDismissRequest={scopePrompt=null},text={Text(stringResource(R.string.scope_disabled))},confirmButton={TextButton({
         c.settings{p->when(scope){Scope.VIDEOS->p.copy(includeVideos=true);Scope.SCREENSHOTS->p.copy(includeScreenshots=true);Scope.SCREEN_RECORDINGS->p.copy(includeVideos=true,includeRecordings=true);Scope.ALL->p}}
@@ -271,8 +306,8 @@ fun bytesText(value:Long?):String?=value?.let{
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(10.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
             SmallIcon(Mark.BACK,R.string.back){c.exit()};Spacer(Modifier.weight(1f))
-            if(c.prefs.progress)Column(Modifier.weight(3f),horizontalAlignment=Alignment.CenterHorizontally){val total=catalog.assets.size.coerceAtLeast(c.queueIDs.size);val processed=(total-c.queueIDs.count{q->q in unsortedIDs}).coerceIn(0,total);LinearProgressIndicator(progress={if(total==0)0f else processed.toFloat()/total},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.count_total,processed,total))}
-            Spacer(Modifier.weight(1f));SmallIcon(Mark.UNDO,R.string.undo,!c.busy){c.undo(native)}
+            if(c.prefs.progress)Column(Modifier.weight(3f),horizontalAlignment=Alignment.CenterHorizontally){val progress=c.viewerProgress;val total=progress.total;val processed=progress.processed;LinearProgressIndicator(progress={if(total==0)0f else processed.toFloat()/total},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.count_total,processed,total))}
+            Spacer(Modifier.weight(1f));SmallIcon(Mark.UNDO,R.string.undo,c.canUndo){c.undo(native)}
         }
         if(c.shufflePaused && row!=null){Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.session_limit));Button({c.restartShuffleLimit()}){Text(stringResource(R.string.continue_label))};TextButton({c.exit()}){Text(stringResource(R.string.back))}}}
         else if(row==null){
@@ -283,11 +318,11 @@ fun bytesText(value:Long?):String?=value?.let{
                 TextButton({c.exit()}){Text(stringResource(R.string.back))}
             }
         }else{
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center){
-                if(c.prefs.creationDate)Text(if(row.created!=null)dateTimeText(row.created,c.prefs) else stringResource(R.string.unknown_date),style=MaterialTheme.typography.bodySmall)
-                if(c.prefs.fileSize)Text("  "+(bytesText(row.bytes)?:stringResource(R.string.unknown_size)),style=MaterialTheme.typography.bodySmall)
+            if(c.prefs.creationDate||c.prefs.fileSize)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterHorizontally)){
+                if(c.prefs.creationDate)Text(if(row.created!=null)dateTimeText(row.created,c.prefs) else stringResource(R.string.unknown_date),style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f,fill=false))
+                if(c.prefs.fileSize)Text(bytesText(row.bytes)?:stringResource(R.string.unknown_size),style=MaterialTheme.typography.bodySmall)
             }
-            if(c.prefs.filename)Text(row.name,style=MaterialTheme.typography.bodySmall)
+            if(c.prefs.filename)Text(row.name.ifBlank{stringResource(R.string.unknown_filename)},style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             var dx by remember(row.id){mutableFloatStateOf(0f)};var dy by remember(row.id){mutableFloatStateOf(0f)}
             var zoom by remember(row.id){mutableFloatStateOf(1f)};var pan by remember(row.id){mutableStateOf(Offset.Zero)}
             val animatedX by animateFloatAsState(dx,label="x");val animatedY by animateFloatAsState(dy,label="y")
@@ -497,8 +532,9 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
     }
 }
 @Composable fun PracticeCard(c:AppController){
-    var action by remember{mutableStateOf<Action?>(null)}
-    Card(Modifier.fillMaxWidth().height(170.dp).pointerInput(c.prefs.bindings){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDragEnd={if(maxOf(abs(x),abs(y))>60f)action=c.prefs.bindings[if(abs(x)>abs(y)){if(x>0)Direction.RIGHT else Direction.LEFT}else{if(y>0)Direction.DOWN else Direction.UP}]} ){change,offset->change.consume();x+=offset.x;y+=offset.y}}){
+    var direction by remember{mutableStateOf<Direction?>(null)}
+    val action=direction?.let{c.prefs.bindings[it]}
+    Card(Modifier.fillMaxWidth().height(170.dp).pointerInput(Unit){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDragEnd={if(maxOf(abs(x),abs(y))>60f)direction=if(abs(x)>abs(y)){if(x>0)Direction.RIGHT else Direction.LEFT}else{if(y>0)Direction.DOWN else Direction.UP}} ){change,offset->change.consume();x+=offset.x;y+=offset.y}}){
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){action?.let{AppIcon(it.icon(),stringResource(it.label()),Modifier.size(44.dp),it.tint())};Text(action?.let{stringResource(it.label())}?:stringResource(R.string.practice_card))}}
     }
 }

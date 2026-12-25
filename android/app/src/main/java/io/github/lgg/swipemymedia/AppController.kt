@@ -16,6 +16,8 @@ import io.github.lgg.swipemymedia.data.*
 import io.github.lgg.swipemymedia.platform.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 class AppController(application: Application,private val savedState:SavedStateHandle) : AndroidViewModel(application) {
@@ -36,17 +38,26 @@ class AppController(application: Application,private val savedState:SavedStateHa
     val library=MediaStoreLibrary(application)
     var prefs by mutableStateOf(preferences.read()); private set
     var scope by mutableStateOf(Scope.ALL);private set
-    fun selectScope(next:Scope){scope=next;viewModelScope.launch{updateBatches()}}
+    fun selectScope(next:Scope){scope=next;batches=emptyList();viewModelScope.launch{safeUpdateBatches()}}
     var section by mutableStateOf(Section.HOME)
     var syncing by mutableStateOf(false); private set
     var scanComplete by mutableStateOf(false); private set
     var adequateAccess by mutableStateOf(false); private set
-    fun setAccess(full:Boolean){adequateAccess=full}
+    private var hasAccess by mutableStateOf(false)
+    private var accessGeneration=0L
+    fun setAccess(available:Boolean,full:Boolean):Boolean{
+        if(hasAccess==available && adequateAccess==full)return false
+        hasAccess=available;adequateAccess=full;accessGeneration++
+        scanComplete=false
+        if(available){observe();refresh()}else{scan?.cancel();refreshGate.clear();stopObserving()}
+        return true
+    }
     var indexed by mutableIntStateOf(0); private set
     var problem by mutableStateOf<Int?>(null)
     var sessionAudio by mutableStateOf(prefs.audio)
     var rows by mutableStateOf<List<AssetRow>>(emptyList()); private set
     private val rowById by derivedStateOf{rows.associateBy{it.id}}
+    fun rowFor(id:String)=rowById[id]
     var pending by mutableStateOf<List<AssetRow>>(emptyList()); private set
     var lifetime by mutableStateOf<List<LifetimeRow>>(emptyList()); private set
     var history by mutableStateOf<List<HistoryRow>>(emptyList()); private set
@@ -76,17 +87,22 @@ class AppController(application: Application,private val savedState:SavedStateHa
     private var scan:Job?=null
     private var observer:DbObserver?=null
     private var refreshDelay:Job?=null
-    private var refreshRequested=false
+    private val refreshGate=RefreshGate()
+    private val batchLock=Mutex()
     private var indexHide:Job?=null
     var discovered by mutableIntStateOf(0);private set
     var indexStatus by mutableStateOf(false);private set
     var indexDone by mutableStateOf(false);private set
     val currentSource get()=Source(prefs.source,prefs.recursive,prefs.sourceVolume)
-    val activeRows get()=rows.filter{currentSource.contains(it)}
-    val media get()=MediaRules.eligible(activeRows.map{it.media(prefs.systemFavorites)},prefs.eligibility)
-    val scopedMedia get()=MediaRules.eligible(media,prefs.eligibility,scope)
-    val catalogs get()=Catalogs.ordered(Catalogs.build(namespace(),scopedMedia,prefs.mode,batches),prefs.catalogOrder)
+    val activeRows by derivedStateOf{val source=currentSource;rows.filter{source.contains(it)}}
+    val media by derivedStateOf{MediaRules.eligible(activeRows.filter{it.present}.map{it.media(prefs.systemFavorites)},prefs.eligibility)}
+    val scopedMedia by derivedStateOf{MediaRules.eligible(media,prefs.eligibility,scope)}
+    val catalogs by derivedStateOf{Catalogs.ordered(Catalogs.build(namespace(),scopedMedia,prefs.mode,batches),prefs.catalogOrder)}
+    val canUndo get()=!busy && history.any{!it.undone&&!it.invalidated}
+    val viewerProgress by derivedStateOf{MediaRules.sessionProgress(activeCatalog?.assets.orEmpty().map{it.id}+queueIDs,
+        rows.associate{it.id to Decision.valueOf(it.decision)})}
     val current get():AssetRow? {
+        if(!hasAccess)return null
         val known=rowById;val skipped=skippedIDs.toHashSet()
         val source=currentSource;val eligibility=prefs.eligibility
         return queueIDs.firstNotNullOfOrNull{ id ->
@@ -97,7 +113,8 @@ class AppController(application: Application,private val savedState:SavedStateHa
     private fun namespace()=sourceNamespace()+if(prefs.mode==Mode.BATCH)":batch:${prefs.batchSize}"else ""
     fun shuffleCatalog()=Catalog(sourceNamespace()+"/shuffle","shuffle",scopedMedia)
     init {
-        viewModelScope.launch { state.dao.observeAssets().collect { rows=it; updateBatches() } }
+        viewModelScope.launch { state.dao.observeAssets().collect { rows=it; safeUpdateBatches() } }
+        viewModelScope.launch { snapshotFlow{busy}.collect{if(!it && refreshGate.pending)refresh()} }
         viewModelScope.launch { state.dao.observePending().collect { pending=it } }
         viewModelScope.launch { state.dao.observeLifetime().collect { lifetime=it;updateAchievements() } }
         viewModelScope.launch { state.dao.observeHistory().collect { history=it } }
@@ -106,7 +123,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
     }
     fun checkCompletion(credible:Boolean){
         val progress=MediaRules.progress(media,pending.size,scanComplete,credible&&adequateAccess)
-        if(completion.check(prefs.sourceVolume+":"+prefs.source+":"+prefs.recursive,progress,credible&&adequateAccess&&scanComplete) ){updateAchievements();if(prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}}
+        try{if(completion.check(prefs.sourceVolume+":"+prefs.source+":"+prefs.recursive,progress,credible&&adequateAccess&&scanComplete) ){updateAchievements();if(prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}}}catch(_:Exception){problem=R.string.error_state}
     }
     fun offerStory(){
         story=true;celebrate=false
@@ -117,17 +134,20 @@ class AppController(application: Application,private val savedState:SavedStateHa
             val next=update(old); preferences.write(next); prefs=next
             if(old.audio!=next.audio) sessionAudio=next.audio
             if(old.notificationEnabled!=next.notificationEnabled||old.notificationThreshold!=next.notificationThreshold||old.notificationFrequencyDays!=next.notificationFrequencyDays||old.notificationMinute!=next.notificationMinute)ReminderSchedule.configure(getApplication(),next)
-            if(old.source!=next.source || old.sourceVolume!=next.sourceVolume || old.recursive!=next.recursive){scan?.cancel();scan=null;scanComplete=false;refresh()}
-            viewModelScope.launch { updateBatches() }
+            if(old.source!=next.source || old.sourceVolume!=next.sourceVolume || old.recursive!=next.recursive){accessGeneration++;scanComplete=false;scan?.cancel();refresh()}
+            if(old.mode!=next.mode||old.batchSize!=next.batchSize||old.source!=next.source||old.sourceVolume!=next.sourceVolume||old.recursive!=next.recursive)batches=emptyList()
+            viewModelScope.launch { safeUpdateBatches() }
         } catch (_:Exception){problem=R.string.error_settings}
     }
     fun refresh() {
-        if(busy||scan?.isActive==true){refreshRequested=true;return}
-        scan=viewModelScope.launch {
+        if(!refreshGate.request(hasAccess,busy||scan!=null))return
+        val generation=accessGeneration
+        val full=adequateAccess
+        val source=currentSource
+        scan=viewModelScope.launch(start=CoroutineStart.LAZY) {
             syncing=true;scanComplete=false;indexed=0;discovered=0;indexDone=false
             try {
                 recoverInterrupted()
-                val source=currentSource
                 val previous=state.dao.trackedAssets().filter{source.contains(it)||it.decision==Decision.PENDING.name}.associateBy{it.id}
                 val seen=HashSet<String>()
                 var changed=0
@@ -137,47 +157,62 @@ class AppController(application: Application,private val savedState:SavedStateHa
                     seen.addAll(batch.map{it.id})
                     withContext(Dispatchers.Main){indexed=count;if(changed>0)indexStatus=true}
                 }
-                check(currentSource==source)
+                if(generation!=accessGeneration||currentSource!=source)return@launch
                 for(id in previous.keys-seen){
+                    ensureActive()
+                    if(generation!=accessGeneration)return@launch
                     val old=previous.getValue(id)
-                    if(adequateAccess&&library.volumeAvailable(old.id.substringBefore(':'))){
+                    if(full&&adequateAccess&&library.volumeAvailable(old.id.substringBefore(':'))){
                         val observed=library.observeAsset(old)
+                        if(generation!=accessGeneration)return@launch
                         state.reconcileMissing(id,observed.exists,observed.trashed,observed.path,observed.hidden,true)
                         if(!observed.exists||observed.trashed||observed.hidden||observed.path!=old.source){changed++;indexStatus=true}
                     }else state.reconcileMissing(id,false,false,null,false,false)
                 }
-                scanComplete=true
+                scanComplete=generation==accessGeneration&&hasAccess
                 if(first||changed>0){discovered=indexed;indexDone=true;indexStatus=true;indexHide?.cancel();indexHide=viewModelScope.launch{delay(60_000);indexStatus=false}}
             } catch(_:SecurityException){problem=R.string.error_access;indexStatus=false}
               catch(e:CancellationException){throw e}
               catch(_:Exception){problem=R.string.error_scan;indexStatus=false}
-            finally{syncing=false
-                if(refreshRequested&&!busy){refreshRequested=false;viewModelScope.launch{yield();refresh()}}
+            finally{
+                syncing=false;scan=null
+                if(refreshGate.pending&&!busy&&hasAccess)viewModelScope.launch{yield();if(refreshGate.pending)refresh()}
             }
         }
+        scan?.start()
     }
     fun observe() {
-        if(observer!=null)return
+        if(observer!=null||!hasAccess)return
         observer=object:DbObserver(Handler(Looper.getMainLooper())){
             override fun onChange(selfChange:Boolean){
                 refreshDelay?.cancel()
                 refreshDelay=viewModelScope.launch{delay(650);refresh()}
             }
         }
-        getApplication<Application>().contentResolver.registerContentObserver(MediaStore.Files.getContentUri("external"),true,observer!!)
+        try{getApplication<Application>().contentResolver.registerContentObserver(MediaStore.Files.getContentUri("external"),true,observer!!)}
+        catch(_:SecurityException){observer=null;problem=R.string.error_access}
     }
-    override fun onCleared(){observer?.let{getApplication<Application>().contentResolver.unregisterContentObserver(it)};super.onCleared()}
-    suspend fun updateBatches() {
-        if(prefs.mode!=Mode.BATCH)return
-        val namespace=namespace()
-        val previous=state.dao.batches(namespace).groupBy{it.batch}.toSortedMap().values.map{batch->batch.sortedBy{it.slot}.map{it.assetId}}
-        val next=MediaRules.extendBatches(previous,MediaRules.ordered(scopedMedia,Order.OLDEST).map{it.id},prefs.batchSize)
-        val inserts=next.flatMapIndexed{batch,ids->ids.mapIndexed{slot,id->BatchRow(namespace,id,batch,slot)}}
+    private fun stopObserving(){
+        refreshDelay?.cancel()
+        observer?.let{getApplication<Application>().contentResolver.unregisterContentObserver(it)};observer=null
+    }
+    override fun onCleared(){stopObserving();super.onCleared()}
+    private suspend fun safeUpdateBatches(){
+        try{updateBatches()}catch(e:CancellationException){throw e}catch(_:Exception){problem=R.string.error_state}
+    }
+    suspend fun updateBatches(){batchLock.withLock {
+        if(prefs.mode!=Mode.BATCH)return@withLock
+        val ns=namespace()
+        val size=prefs.batchSize
+        val ids=MediaRules.ordered(scopedMedia,Order.OLDEST).map{it.id}
+        val previous=state.dao.batches(ns).groupBy{it.batch}.toSortedMap().values.map{batch->batch.sortedBy{it.slot}.map{it.assetId}}
+        val next=MediaRules.extendBatches(previous,ids,size)
+        val inserts=next.flatMapIndexed{batch,ids->ids.mapIndexed{slot,id->BatchRow(ns,id,batch,slot)}}
         val known=previous.flatten().toHashSet()
         val additions=inserts.filter{it.assetId !in known}
         if(additions.isNotEmpty())state.dao.upsertBatches(additions)
-        batches=next
-    }
+        if(ns==namespace()&&prefs.mode==Mode.BATCH)batches=next
+    }}
     fun start(catalog:Catalog,shuffle:Boolean=false) {
         viewModelScope.launch {
             try {
@@ -197,7 +232,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
                 skippedIDs=skip;reviewedSkipped=stored.filter{it.reviewed}.mapTo(HashSet()){it.assetId}
                 passSkipped=remaining && state.dao.session(catalog.id)?.reviewing==true
                 if(!remaining)state.dao.upsertSession(QueueSessionRow(catalog.id,false))
-                activeCatalog=if(frozen&&remaining)catalog.copy(assets=snapshot.mapNotNull{current[it]})else catalog
+                activeCatalog=if(frozen)catalog.copy(assets=snapshot.mapNotNull{current[it]})else catalog
                 restartShuffleLimit()
             } catch(_:Exception){problem=R.string.error_state}
         }
@@ -230,7 +265,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
                     if(passSkipped)reviewedSkipped=reviewedSkipped+row.id
                 }
             }catch(_:Exception){problem=R.string.error_state}
-            finally{busy=false}
+            finally{busy=false;if(refreshGate.pending)refresh()}
         }
     }
     suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>):Boolean{
@@ -239,13 +274,13 @@ class AppController(application: Application,private val savedState:SavedStateHa
         return try{
             state.commitAnalysis(trash,keep,revisions);true
         }catch(_:Exception){problem=R.string.error_state;false}
-        finally{busy=false}
+        finally{busy=false;if(refreshGate.pending)refresh()}
     }
     fun resetSorting(ids:Set<String>){if(busy)return;viewModelScope.launch{try{state.resetSorting(ids)}catch(_:Exception){problem=R.string.error_state}}}
     fun completeCatalog(){
         val catalog=activeCatalog ?: return
         if(catalog.assets.isNotEmpty()&&scanComplete&&adequateAccess&&queueIDs.none{id->rowById[id]?.decision==Decision.UNSORTED.name}){
-            viewModelScope.launch{state.dao.completeCatalog(CatalogCompletionRow(catalog.id,System.currentTimeMillis()))}
+            viewModelScope.launch{try{state.dao.completeCatalog(CatalogCompletionRow(catalog.id,System.currentTimeMillis()))}catch(e:CancellationException){throw e}catch(_:Exception){problem=R.string.error_state}}
         }
     }
     fun clearMarks(){if(busy)return;viewModelScope.launch{try{for(row in pending)state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
@@ -288,7 +323,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
             queueIDs=listOf(latest.assetId)+queueIDs.filterNot{it==latest.assetId}
         }
     }
-    private suspend fun stopScanForNative(){scan?.cancelAndJoin();scan=null;refreshRequested=false}
+    private suspend fun stopScanForNative(){scan?.cancelAndJoin();refreshGate.defer()}
     fun prepareTrash(items:List<AssetRow>,launch:(PendingIntent)->Unit){
         if(busy||items.isEmpty())return
         viewModelScope.launch {

@@ -15,14 +15,17 @@ struct SettingsView:View {
     @State var target:String?
     @State var reset=false
     @State var resetSorting=false
+    @State var resetSwipes=false
+    @State var resetNavigation=false
     @Environment(\.openURL) var openURL
+    @Environment(\.colorScheme) var colors
     let categories=["general","appearance","sorting","playback","album_favorites","achievements","notifications","help_data"]
     private func binding<T>(_ path:WritableKeyPath<Preferences,T>)->Binding<T> {
         Binding(get:{model.preferences[keyPath:path]},set:{value in model.update{$0[keyPath:path]=value}})
     }
     private func item<V:View>(_ id:String,_ group:String,@ViewBuilder _ content:()->V)->SettingItem{SettingItem(id:id,group:group,view:AnyView(content()))}
     private func toggle(_ id:String,_ group:String,_ key:WritableKeyPath<Preferences,Bool>)->SettingItem {
-        item(id,group){Toggle(L(id),isOn:binding(key)).tint(Color(rgb:model.preferences.accent))}
+        item(id,group){Toggle(L(id),isOn:binding(key))}
     }
     private func choice<T:Hashable>(_ id:String,_ group:String,_ key:WritableKeyPath<Preferences,T>,_ values:[T],_ label:@escaping(T)->String)->SettingItem{
         item(id,group){Picker(L(id),selection:binding(key)){ForEach(values,id:\.self){value in Text(label(value)).tag(value)}}.pickerStyle(.menu)}
@@ -45,7 +48,7 @@ struct SettingsView:View {
         rows.append(item("navigation","appearance"){VStack{
             ForEach(Section.allCases,id:\.self){section in
                 HStack{
-                    Toggle(section.label,isOn:Binding(get:{model.preferences.sections.contains(section)},set:{enabled in model.update{p in if enabled{if !p.sections.contains(section){p.sections.append(section)}}else{p.sections.removeAll{$0==section}}}})).tint(Color(rgb:model.preferences.accent)).disabled(section == .home)
+                    Toggle(section.label,isOn:Binding(get:{model.preferences.sections.contains(section)},set:{enabled in model.update{p in if enabled{if !p.sections.contains(section){p.sections.append(section)}}else{p.sections.removeAll{$0==section}}}})).disabled(section == .home)
                     if let index=model.preferences.sections.firstIndex(of:section),index>0{Button(L("up")){model.update{$0.sections.swapAt(index,index-1)}}}
                 }
             }
@@ -77,8 +80,8 @@ struct SettingsView:View {
         rows.append(item("preferred_time","notifications"){ReminderTime(model:model)})
         rows.append(item("approximate","notifications"){Text(L("approximate")).font(.caption)})
         rows.append(item("wizard","help_data"){Button(L("wizard"),action:wizard)})
-        rows.append(item("reset_gestures","help_data"){Button(L("reset_gestures")){model.update{$0.bindings=MediaRules.defaultBindings}}})
-        rows.append(item("reset_navigation","help_data"){Button(L("reset_navigation")){model.update{$0.sections=Preferences().sections;$0.bottomNavigation=true}}})
+        rows.append(item("reset_gestures","help_data"){Button(L("reset_gestures")){resetSwipes=true}})
+        rows.append(item("reset_navigation","help_data"){Button(L("reset_navigation")){resetNavigation=true}})
         rows.append(item("reset_sorting","help_data"){Button(L("reset_sorting")){resetSorting=true}})
         rows.append(item("reset_settings","help_data"){Button(L("reset_settings")){reset=true}})
         rows.append(item("about","help_data"){VStack(spacing:8){
@@ -97,7 +100,7 @@ struct SettingsView:View {
     var body:some View {
         VStack(spacing:8){
             TextField(L("search_settings"),text:$query).textFieldStyle(.roundedBorder)
-            ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(categories,id:\.self){group in Button(L(group)){category=group;query="";target=nil}.buttonStyle(.bordered).tint(category==group ? Color(rgb:model.preferences.accent):.secondary)}}}
+            ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(categories,id:\.self){group in Button(L(group)){category=group;query="";target=nil}.buttonStyle(.bordered).tint(category==group ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)}}}
             ScrollViewReader{proxy in
                 ScrollView{
                     LazyVStack(alignment:.leading,spacing:16){
@@ -114,6 +117,8 @@ struct SettingsView:View {
                 }.task(id:target){if let id=target{await Task.yield();withAnimation{proxy.scrollTo(id,anchor:.center)};try? await Task.sleep(nanoseconds:1_800_000_000);if !Task.isCancelled&&target==id{target=nil}}}
             }
         }.padding(12)
+        .alert(L("reset_gestures"),isPresented:$resetSwipes){Button(L("reset"),role:.destructive){model.update{$0.reset(.swipes)}};Button(L("cancel"),role:.cancel){}}message:{Text(L("reset_gestures_prompt"))}
+        .alert(L("reset_navigation"),isPresented:$resetNavigation){Button(L("reset"),role:.destructive){model.update{$0.reset(.navigation)}};Button(L("cancel"),role:.cancel){}}message:{Text(L("reset_navigation_prompt"))}
         .alert(L("sorting_reset_prompt"),isPresented:$resetSorting){Button(L("reset"),role:.destructive){model.resetSorting(Set(model.eligible.map(\.id)))};Button(L("cancel"),role:.cancel){}}
         .alert(L("settings_reset_prompt"),isPresented:$reset){Button(L("reset"),role:.destructive){model.update{$0=Preferences();$0.onboarded=true}};Button(L("cancel"),role:.cancel){}}
     }
@@ -121,10 +126,18 @@ struct SettingsView:View {
 struct AccentChoices:View{
     @ObservedObject var model:AppModel
     var body:some View{
-        HStack{
-            Text(L("accent"));Spacer()
-            ForEach([UInt32(0x26B96A),0x409CFF,0xFF9F0A,0xF472B6,0xA78BFA],id:\.self){value in
-                Button{model.update{$0.accent=value}}label:{Circle().fill(Color(rgb:value)).frame(width:30,height:30).overlay(Circle().strokeBorder(.primary,lineWidth:model.preferences.accent==value ? 3:0))}.buttonStyle(.plain).accessibilityLabel(String(format:"#%06X",value))
+        VStack(alignment:.leading,spacing:4){
+            Text(L("accent"))
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:4){
+                    ForEach(0..<5,id:\.self){index in
+                        let palette:[UInt32]=[0x26B96A,0x409CFF,0xFF9F0A,0xF472B6,0xA78BFA]
+                        let color=palette[index]
+                        Button{model.update{$0.accent=color}}label:{Circle().fill(Color(rgb:color)).frame(width:32,height:32).overlay(Circle().strokeBorder(.primary,lineWidth:model.preferences.accent==color ? 3:0)).frame(width:44,height:44)}.buttonStyle(.plain)
+                            .accessibilityLabel(L(["accent_emerald","accent_blue","accent_orange","accent_pink","accent_purple"][index]))
+                            .accessibilityAddTraits(model.preferences.accent==color ? .isSelected:[])
+                    }
+                }
             }
         }
     }
@@ -147,7 +160,7 @@ struct ReminderToggle:View{
         Toggle(L("notification_enabled"),isOn:Binding(get:{model.preferences.notificationEnabled},set:{enabled in
             model.update{$0.notificationEnabled=enabled}
             if enabled{Task{_ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])}}
-        })).tint(Color(rgb:model.preferences.accent))
+        }))
     }
 }
 struct ReminderTime:View{
@@ -162,22 +175,32 @@ struct SetupView:View{
     @State var customize=false
     @State var step=0
     private func binding<T>(_ key:WritableKeyPath<Preferences,T>)->Binding<T>{Binding(get:{model.preferences[keyPath:key]},set:{value in model.update{$0[keyPath:key]=value}})}
-    private func toggle(_ title:String,_ key:WritableKeyPath<Preferences,Bool>)->some View{Toggle(L(title),isOn:binding(key)).tint(Color(rgb:model.preferences.accent))}
+    private func toggle(_ title:String,_ key:WritableKeyPath<Preferences,Bool>)->some View{Toggle(L(title),isOn:binding(key))}
     var body:some View{
         VStack(spacing:16){
             if !customize{
-                Spacer()
-                Image("Brand").resizable().frame(width:100,height:100)
-                Text(L("app_name")).font(.largeTitle.bold())
-                if model.preferences.onboarded{Button(L("keep_settings"),action:finish).buttonStyle(.borderedProminent)}
-                else{Button(L("defaults")){model.requestAccess();finish()}.buttonStyle(.borderedProminent)}
-                Button(L("customize")){customize=true}.buttonStyle(.bordered)
-                Spacer()
+                GeometryReader{geo in
+                    ScrollView{
+                        VStack(spacing:12){
+                            Image("Brand").resizable().frame(width:100,height:100)
+                            Text(L("app_name")).font(.largeTitle.bold()).multilineTextAlignment(.center)
+                            Text(L("welcome_description")).multilineTextAlignment(.center).padding(.bottom,16)
+                            if model.preferences.onboarded{Button(action:finish){Text(L("keep_settings")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent)}
+                            else{Button{model.requestAccess();finish()}label:{Text(L("defaults")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent)}
+                            Text(L(model.preferences.onboarded ? "welcome_keep":"welcome_defaults")).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.bottom,8)
+                            Button{customize=true}label:{Text(L("customize")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.bordered)
+                            Text(L("welcome_customize")).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }.frame(maxWidth:480).frame(minHeight:geo.size.height)
+                            .frame(maxWidth:.infinity)
+                    }
+                }
             }else{
-                let labels=["appearance","access","sorting","mode","album_favorites","playback","achievements","notifications"]
-                Text(L(labels[step])).font(.title2.bold())
+                let labels=["appearance","access","wizard_swipes","wizard_catalogs","album_favorites","playback","achievements","notifications"]
+                let descriptions=["wizard_appearance_description","wizard_access_description","wizard_swipes_description","wizard_catalogs_description","wizard_albums_description","wizard_playback_description","wizard_achievements_description","wizard_notifications_description"]
                 ProgressView(value:Double(step+1)/Double(labels.count))
                 ScrollView{VStack(alignment:.leading,spacing:14){
+                    Text(L(labels[step])).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(L(descriptions[step])).font(.subheadline)
                     switch step{
                     case 0:
                         Text(L("language_english"))
@@ -186,6 +209,7 @@ struct SetupView:View{
                     case 1:Button(L("grant_access")){model.requestAccess()}
                     case 2:
                         ForEach(Direction.allCases,id:\.self){direction in Picker(L(direction.rawValue),selection:Binding(get:{model.preferences.bindings[direction] ?? .none},set:{value in model.update{$0.bindings[direction]=value}})){ForEach(SortAction.allCases,id:\.self){Text($0.label).tag($0)}}}
+                        Text(L("wizard_demo")).font(.subheadline)
                         PracticeCard(model:model)
                     case 3:
                         Picker(L("mode"),selection:binding(\.mode)){ForEach(CatalogMode.allCases,id:\.self){Text(L($0 == .all ? "ungrouped":$0.rawValue)).tag($0)}}
@@ -196,15 +220,15 @@ struct SetupView:View{
                     case 4:
                         toggle("system_favorites",\.systemFavorites);toggle("quick_albums",\.quickAlbums);toggle("favorite_counts",\.favoriteCounts)
                     case 5:
-                        toggle("show_date",\.creationDate);toggle("show_size",\.fileSize);toggle("show_filename",\.filename);toggle("availability",\.availability)
+                        toggle("show_progress",\.progress);toggle("show_date",\.creationDate);toggle("show_size",\.fileSize);toggle("show_filename",\.filename);toggle("availability",\.availability)
                         toggle("autoplay",\.autoplay);toggle("audio",\.audio);toggle("loop",\.loop);toggle("always_scrubber",\.alwaysScrubber);toggle("auto_advance",\.autoAdvance);toggle("haptics",\.haptics)
                     case 6:
                         toggle("achievement_display",\.achievements);toggle("achievement_animations",\.achievementAnimation);toggle("congratulations",\.congratulations)
                     default:
                         ReminderToggle(model:model);PositiveInteger(label:L("notification_threshold"),value:binding(\.notificationThreshold),minimum:0);PositiveInteger(label:L("frequency"),value:binding(\.notificationFrequencyDays),maximum:365);ReminderTime(model:model);Text(L("approximate")).font(.caption)
                     }
-                }}
-                HStack{Button(L("back")){if step>0{step-=1}else{customize=false}};Spacer();Button(L("skip")){if step==7{finish()}else{step+=1}};Button(L("continue_label")){if step==7{finish()}else{step+=1}}.buttonStyle(.borderedProminent)}
+                }.frame(maxWidth:.infinity,alignment:.leading)}.id(step)
+                HStack{Button(L("back")){if step>0{step-=1}else{customize=false}};Spacer();Button(L("skip")){if step==7{finish()}else{step+=1}};Button(L(step==7 ? "finish_setup":"continue_label")){if step==7{finish()}else{step+=1}}.buttonStyle(.borderedProminent)}
             }
         }.padding(24)
     }

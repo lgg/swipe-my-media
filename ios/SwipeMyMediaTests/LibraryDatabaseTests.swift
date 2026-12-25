@@ -82,4 +82,52 @@ final class LibraryDatabaseTests:XCTestCase {
         XCTAssertEqual(try store.read().shuffleLimitMinutes,10)
         XCTAssertEqual(try store.reset().shuffleLimitCount,0)
     }
+
+    func testScopedResetsPersistWithoutChangingOtherPreferences() throws{
+        let name="reset-test-"+UUID().uuidString
+        let defaults=UserDefaults(suiteName:name)!
+        defer{defaults.removePersistentDomain(forName:name)}
+        let preferences=PreferenceStore(defaults:defaults)
+        let library=try LibraryDatabase(path:":memory:")
+        try library.reconcile([sample()])
+        try library.commit("asset-1",action:.trash)
+        var customized=Preferences()
+        customized.theme = .amoled;customized.filename=true;customized.progress=false
+        customized.bindings[.up] = .skip;customized.sections=[.home,.guide];customized.bottomNavigation=false
+        try preferences.write(customized)
+        let original=try preferences.read()
+        XCTAssertEqual(original.bindings[.up],.skip)
+        var swipes=original;swipes.reset(.swipes);try preferences.write(swipes)
+        var restored=try preferences.read()
+        XCTAssertEqual(restored.bindings,MediaRules.defaultBindings)
+        XCTAssertEqual(restored.sections,customized.sections)
+        XCTAssertFalse(restored.bottomNavigation)
+        XCTAssertTrue(restored.filename)
+        var navigation=original;navigation.reset(.navigation);try preferences.write(navigation)
+        restored=try preferences.read()
+        XCTAssertEqual(restored.sections,Preferences().sections)
+        XCTAssertTrue(restored.bottomNavigation)
+        XCTAssertEqual(restored.bindings,customized.bindings)
+        XCTAssertFalse(restored.progress)
+        XCTAssertEqual(try library.pending().count,1)
+        XCTAssertEqual(try library.history().count,1)
+    }
+    func testRepeatedScreenshotChangesAndLimitedAccessPreserveState() throws{
+        let store=try LibraryDatabase(path:":memory:")
+        let first=sample()
+        let second=AssetRow(id:"asset-2",name:"img2.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:100,revised:1)
+        let shot=AssetRow(id:"screenshot",name:"Screenshot.png",kind:MediaKind.screenshot.rawValue,created:2,added:2,bytes:200,revised:2)
+        try store.reconcile([first,second])
+        try store.commit(first.id,action:.trash,catalog:"session")
+        try store.commit(second.id,action:.skip,catalog:"session")
+        for _ in 0..<5{try store.reconcile([first,second,shot])}
+        XCTAssertEqual(Set(try store.assets().map(\.id)),Set([first.id,second.id,shot.id]))
+        XCTAssertEqual(try store.pending().map(\.id),[first.id])
+        try store.reconcileMissing([first.id],hidden:[],fullAccess:false)
+        XCTAssertEqual(try store.pending().map(\.id),[first.id])
+        try store.reconcile([first,second,shot])
+        XCTAssertEqual(try store.pending().map(\.id),[first.id])
+        XCTAssertEqual(try store.assets().first{$0.id==shot.id}?.decision,Decision.unsorted.rawValue)
+        XCTAssertEqual(try store.history().count,2)
+    }
 }

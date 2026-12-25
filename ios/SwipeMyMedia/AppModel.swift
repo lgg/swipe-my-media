@@ -42,7 +42,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     @Published var indexDone=false
     private var indexHide:Task<Void,Never>?
     private var scanGeneration=UUID()
-    private var refreshRequested=false
+    private var refreshGate=RefreshGate()
+    private var lastAuthorization:PHAuthorizationStatus?
     private var rowByID:[String:AssetRow]=[:]
     @Published var problem:String?
     @Published var active:Catalog?
@@ -83,11 +84,18 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self);scanTask?.cancel();changeTask?.cancel() }
     var access:Bool { PhotoLibrary.authorization == .authorized || PhotoLibrary.authorization == .limited }
     var fullAccess:Bool { PhotoLibrary.authorization == .authorized }
+    var canUndo:Bool{!busy && history.contains{!$0.undone && !$0.invalidated}}
+    func viewerProgress(_ catalog:Catalog)->MediaRules.Progress{
+        let ids=catalog.assets.map(\.id)+queueIDs
+        let decisions=rows.reduce(into:[String:Decision]()){$0[$1.id]=Decision(rawValue:$1.decision)}
+        return MediaRules.sessionProgress(ids,decisions:decisions)
+    }
     var eligible:[Media] { MediaRules.eligible(rows.map{$0.media(sync:preferences.systemFavorites)},preferences.eligibility) }
     var scoped:[Media] { MediaRules.eligible(eligible,preferences.eligibility,scope) }
     private var namespace:String { scope.rawValue + (preferences.mode == .batch ? ":batch:\(preferences.batchSize)" : "") }
     var catalogs:[Catalog] { Catalogs.ordered(Catalogs.build(namespace:namespace,assets:scoped,mode:preferences.mode,batches:batches),order:preferences.catalogOrder) }
     var current:AssetRow? {
+        guard access else{return nil}
         let excluded=Set(skipped)
         for id in queueIDs where (reviewPass ? !reviewedSkipped.contains(id):!excluded.contains(id)) {
             if let row=rowByID[id],row.present,row.decision==Decision.unsorted.rawValue,!MediaRules.eligible([row.media(sync:preferences.systemFavorites)],preferences.eligibility,scope).isEmpty{return row}
@@ -97,12 +105,14 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     func resolveSize(_ row:AssetRow) async {
         guard let store,preferences.fileSize||preferences.availability else{return}
         if row.bytes != nil && localAvailability[row.id] != nil{return}
+        let revision=row.revised
         do{
             let size=try await photos.localSize(row.id)
             try await store.queue.write{db in try db.execute(sql:"UPDATE assets SET bytes=? WHERE id=? AND revised IS ?",arguments:[size,row.id,row.revised])}
+            guard !Task.isCancelled, rowByID[row.id]?.revised==revision else{return}
             localAvailability[row.id]=true;reload()
-        }catch let error as PHPhotosError where error.code == .networkAccessRequired{localAvailability[row.id]=false}
-        catch{localAvailability.removeValue(forKey:row.id)}
+        }catch let error as PHPhotosError where error.code == .networkAccessRequired{if !Task.isCancelled && rowByID[row.id]?.revised==revision{localAvailability[row.id]=false}}
+        catch{if !Task.isCancelled{localAvailability.removeValue(forKey:row.id)}}
     }
     func checkNextSizes(){
         guard !sizeChecking,let store,access else{return}
@@ -142,7 +152,12 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         }
     }
     func observe(){
-        guard access,!observing else{return}
+        if !access{
+            if observing{PHPhotoLibrary.shared().unregisterChangeObserver(self);observing=false}
+            changeTask?.cancel()
+            return
+        }
+        guard !observing else{return}
         observing=true;PHPhotoLibrary.shared().register(self)
     }
     nonisolated func photoLibraryDidChange(_ changeInstance:PHChange) {
@@ -160,15 +175,28 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     }
     func reload(){
         guard let store else{return}
-        do{rows=try store.assets();rowByID=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0)});pending=try store.pending();lifetime=try store.lifetime();history=try store.history()
+        do{
+            let next=try store.assets()
+            let map=Dictionary(uniqueKeysWithValues:next.map{($0.id,$0)})
+            let stale=localAvailability.keys.filter{map[$0]==nil || map[$0]?.revised != rowByID[$0]?.revised}
+            for id in stale{localAvailability.removeValue(forKey:id)}
+            rowByID=map;rows=next
+            pending=try store.pending();lifetime=try store.lifetime();history=try store.history()
             catalogCompletions=try store.queue.read{try Int.fetchOne($0,sql:"SELECT COUNT(*) FROM catalog_completions") ?? 0}
             albumPreferences=try store.queue.read{db in Dictionary(uniqueKeysWithValues:try AlbumPreference.fetchAll(db,sql:"SELECT * FROM albums").map{($0.id,$0)})}
             try updateBatches();checkCompletion();updateAchievements()}
         catch{problem=L("error_state")}
     }
     func refresh(){
-        guard access,let store else{scanComplete=false;return}
-        if busy||syncing{refreshRequested=true;return}
+        let authorization=PhotoLibrary.authorization
+        if authorization != lastAuthorization{
+            lastAuthorization=authorization
+            scanComplete=false;localAvailability.removeAll()
+            if syncing{scanTask?.cancel()}
+            observe()
+        }
+        guard access,let store else{scanComplete=false;refreshGate.clear();return}
+        guard refreshGate.request(authorized:access,occupied:busy||syncing) else{return}
         syncing=true;scanComplete=false;indexingCount=0;indexedTotal=0;indexDone=false
         let photoLibrary=photos
         let generation=UUID();scanGeneration=generation
@@ -179,13 +207,14 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 var lastUpdate=Date.distantPast
                 try photoLibrary.enumerate { batch,count,discovered in
                     try Task.checkCancellation()
+                    guard PhotoLibrary.authorization==authorization else{throw CancellationError()}
                     changed+=try store.reconcile(batch)
                     seen.formUnion(batch.map(\.id));total=discovered
                     if Date().timeIntervalSince(lastUpdate)>0.5 || count==discovered{
                         lastUpdate=Date()
                         let show=changed>0||previous.isEmpty
                         Task{@MainActor in
-                            guard let self,self.scanGeneration==generation,self.syncing else{return}
+                            guard let self,self.scanGeneration==generation,self.syncing,PhotoLibrary.authorization==authorization else{return}
                             self.indexingCount=count;self.indexedTotal=discovered
                             if show{self.indexStatus=true;self.reload()}
                         }
@@ -193,7 +222,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 }
                 try Task.checkCancellation()
                 let missing=previous.subtracting(seen)
-                let full=PhotoLibrary.authorization == .authorized
+                let full=authorization == .authorized
                 var hidden=Set<String>()
                 if full && !missing.isEmpty{
                     let options=PHFetchOptions();options.includeHiddenAssets=true
@@ -206,13 +235,14 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                     }
                 }
                 try Task.checkCancellation()
+                guard PhotoLibrary.authorization==authorization else{throw CancellationError()}
                 try store.reconcileMissing(missing,hidden:hidden,fullAccess:full)
                 return (total,changed+missing.count)
             }
             do{
                 let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
                 try Task.checkCancellation()
-                scanComplete=access
+                scanComplete=access && PhotoLibrary.authorization==authorization
                 indexingCount=result.0;indexedTotal=result.0
                 if result.1>0{
                     indexDone=true;indexStatus=true;indexHide?.cancel()
@@ -221,14 +251,14 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             }catch is CancellationError{}
             catch{problem=L("error_scan");indexStatus=false}
             syncing=false;reload()
-            if refreshRequested && !busy{refreshRequested=false;refresh()}
+            if (refreshGate.pending || PhotoLibrary.authorization != authorization) && !busy{refresh()}
         }
     }
     private func pauseScan()async{
         if let scanTask{scanTask.cancel();await scanTask.value}
-        scanTask=nil;refreshRequested=true
+        scanTask=nil;refreshGate.markPending()
     }
-    private func finishOperation(){busy=false;reload();if refreshRequested{refreshRequested=false;refresh()}}
+    private func finishOperation(){busy=false;reload();if refreshGate.pending{refresh()}}
     func updateBatches() throws {
         guard preferences.mode == .batch,let store else{return}
         let ns=namespace
@@ -269,7 +299,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             reviewedSkipped=Set(stored.filter(\.reviewed).map(\.assetId))
             if hasRemaining{reviewPass=try store.queue.read{db in try Bool.fetchOne(db,sql:"SELECT reviewing FROM queue_sessions WHERE catalog=?",arguments:[catalog.id]) ?? false}}else{reviewPass=false}
             if !hasRemaining{try store.queue.write{db in try db.execute(sql:"INSERT OR REPLACE INTO queue_sessions(catalog,reviewing) VALUES (?,0)",arguments:[catalog.id])}}
-            active=frozen&&hasRemaining ? Catalog(id:catalog.id,titleKey:catalog.titleKey,assets:snapshot.compactMap{map[$0]},date:catalog.date,number:catalog.number):catalog
+            active=frozen ? Catalog(id:catalog.id,titleKey:catalog.titleKey,assets:snapshot.compactMap{map[$0]},date:catalog.date,number:catalog.number):catalog
             restartShuffleLimit()
         }catch{problem=L("error_state")}
     }

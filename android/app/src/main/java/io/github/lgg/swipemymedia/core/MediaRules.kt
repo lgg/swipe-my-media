@@ -112,6 +112,14 @@ object MediaRules {
                 processed == eligible.size && globalPending == 0)
     }
 
+    // The session is a stable ID snapshot: new library arrivals do not change its denominator.
+    // Unknown or inaccessible entries aren't counted as processed.
+    fun sessionProgress(ids:List<String>,decisions:Map<String,Decision>):Progress {
+        val members=ids.distinct()
+        val processed=members.count{decisions[it]?.let{d->d!=Decision.UNSORTED}==true}
+        return Progress(processed,members.size,members.isNotEmpty()&&processed==members.size)
+    }
+
     fun thresholdAlert(unsorted: Int, threshold: Int, adequateAccess: Boolean, scanComplete: Boolean,
                        enabled: Boolean, period: String, previousPeriod: String?): Boolean =
         enabled && adequateAccess && scanComplete && unsorted > threshold && period != previousPeriod

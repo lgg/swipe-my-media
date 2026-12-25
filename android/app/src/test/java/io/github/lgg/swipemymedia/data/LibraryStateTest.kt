@@ -117,4 +117,43 @@ class LibraryStateTest {
         assertEquals(10,store.read().shuffleLimitMinutes)
         assertEquals(0,store.reset().shuffleLimitCount)
     }
+
+    @Test fun isolatedPreferenceResetsPersistAndDoNotTouchLibrary()=runBlocking{
+        val context=ApplicationProvider.getApplicationContext<Context>()
+        val store=PreferenceStore(context)
+        val old=Preferences(theme=Theme.AMOLED,progress=false,creationDate=false,filename=true,onboarded=true,
+            bindings=MediaRules.defaultBindings+(Direction.UP to Action.SKIP),bottomNavigation=false,sections=listOf(Section.HOME,Section.GUIDE))
+        state.reconcile(listOf(row()))
+        state.commit(row().id,Action.TRASH,"cat")
+        store.write(old)
+        // Dismissal leaves the stored customization exactly intact.
+        assertEquals(old,store.read())
+        store.write(old.reset(PreferenceReset.SWIPES))
+        assertEquals(old.copy(bindings=MediaRules.defaultBindings),store.read())
+        store.write(old.reset(PreferenceReset.NAVIGATION))
+        assertEquals(old.copy(bottomNavigation=true,sections=Preferences().sections),store.read())
+        assertEquals(Decision.PENDING.name,state.dao.asset(row().id)?.decision)
+        assertEquals(1,state.dao.allPending().size)
+        assertNotNull(state.dao.latestHistory())
+    }
+
+    @Test fun repeatedScreenshotReconciliationPreservesSessionAndPermissionState()=runBlocking{
+        val original=row()
+        val second=original.copy(id="external:2")
+        state.reconcile(listOf(original,second))
+        state.commit(original.id,Action.TRASH,"session")
+        state.commit(second.id,Action.SKIP,"session")
+        val shot=original.copy(id="external:3",name="Screenshot.png",kind=Kind.SCREENSHOT.name)
+        repeat(5){state.reconcile(listOf(original,second,shot.copy(revised=it.toLong())))}
+        assertEquals(setOf(original.id,second.id,shot.id),state.dao.presentAssets().map{it.id}.toSet())
+        assertEquals(1,state.dao.allPending().size)
+        assertEquals(Decision.UNSORTED.name,state.dao.asset(shot.id)?.decision)
+        assertTrue(state.dao.queue("session").any{it.assetId==second.id&&it.skipped})
+        state.reconcileMissing(original.id,false,false,null,false,false)
+        assertEquals(Decision.PENDING.name,state.dao.asset(original.id)?.decision)
+        state.reconcile(listOf(original,second,shot))
+        assertTrue(state.dao.asset(original.id)!!.present)
+        assertEquals(Decision.PENDING.name,state.dao.asset(original.id)?.decision)
+        assertFalse(state.dao.latestHistory()!!.invalidated)
+    }
 }
