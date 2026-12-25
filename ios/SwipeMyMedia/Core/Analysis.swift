@@ -23,6 +23,36 @@ struct DuplicateGroup:Identifiable {
     var extraBytes:Int64?{suggested.bytes.map{$0*Int64(items.count-1)}}
 }
 enum AnalysisRules{
+    // Hash only dated still images with another eligible image at most 15 seconds away.
+    static func eligibleSeriesCandidates(_ all: [Candidate]) -> [Candidate] {
+        let datedPhotos: [Candidate] = all.filter { item in
+            let isPhoto = item.kind == MediaKind.photo || item.kind == MediaKind.screenshot
+            return isPhoto && item.created != nil
+        }
+        let candidates: [Candidate] = datedPhotos.sorted { a, b in
+            let first = a.created ?? Int64(0)
+            let second = b.created ?? Int64(0)
+            return first == second ? a.id < b.id : first < second
+        }
+        let window: Int64 = 15_000
+        var eligible: [Candidate] = []
+        eligible.reserveCapacity(candidates.count)
+        for (index, item) in candidates.enumerated() {
+            guard let date = item.created else { continue }
+            var nearNeighbor = false
+            if index > 0, let previous = candidates[index - 1].created {
+                let (distance, overflow) = date.subtractingReportingOverflow(previous)
+                nearNeighbor = !overflow && distance <= window
+            }
+            if !nearNeighbor, index + 1 < candidates.count,
+               let next = candidates[index + 1].created {
+                let (distance, overflow) = next.subtractingReportingOverflow(date)
+                nearNeighbor = !overflow && distance <= window
+            }
+            if nearNeighbor { eligible.append(item) }
+        }
+        return eligible
+    }
     static func series(_ candidates:[Candidate],hashes:[String:UInt64])->[[Candidate]]{
         let sorted=candidates.filter{($0.kind == .photo || $0.kind == .screenshot) && $0.created != nil && hashes[$0.id] != nil}
             .sorted{a,b in a.created==b.created ? a.id<b.id : (a.created ?? 0)<(b.created ?? 0)}

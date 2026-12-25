@@ -69,6 +69,21 @@ final class MediaRulesTests: XCTestCase {
         XCTAssertEqual(Set(sorted.map(\.id)).count,100_000)
         XCTAssertTrue(sorted.suffix(1000).allSatisfy{$0.bytes==nil})
     }
+    func testSeriesEligibilityTimeWindowAndMediaKinds() {
+        func item(_ id: String, _ date: Int64?, _ kind: MediaKind = .photo) -> Candidate {
+            Candidate(id: id, bytes: nil, kind: kind, created: date,
+                      added: nil, favorite: false, albumMemberships: 0)
+        }
+        let records = [
+            item("b", 15_000, .screenshot), item("a", 0), item("c", 30_001),
+            item("d", 30_002, .video), item("e", nil), item("f", 60_000),
+            item("g", 60_000), item("h", Int64.min), item("i", Int64.max)
+        ]
+        XCTAssertEqual(AnalysisRules.eligibleSeriesCandidates(records).map { $0.id },
+                       ["a", "b", "f", "g"])
+        XCTAssertTrue(AnalysisRules.eligibleSeriesCandidates([]).isEmpty)
+        XCTAssertTrue(AnalysisRules.eligibleSeriesCandidates([item("only", 0)]).isEmpty)
+    }
     func testDuelSkipPreservesPriorWinnerAndReviewSelection(){
         let ids=["a","b","c","d"]
         let first=DuelState.start(ids).choose(ids,.left)

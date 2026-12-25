@@ -42,14 +42,10 @@ struct LocalAnalysis {
     }
     func series(_ rows:[AssetRow],sync:Bool,progress:@MainActor (Int,Int)->Void) async -> ([[Candidate]],Int){
         var unreadable=0
-        let candidates=rows.map{candidate($0,sync:sync)}.filter{($0.kind == .photo || $0.kind == .screenshot) && $0.created != nil}
-            .sorted{($0.created ?? 0)<($1.created ?? 0)}
-        let eligible=candidates.enumerated().filter{index,item in
-            let previous=index>0 ? candidates[index-1].created:nil
-            let next=index+1<candidates.count ? candidates[index+1].created:nil
-            guard let date=item.created else{return false}
-            return (previous.map{date-$0<=15_000} ?? false) || (next.map{$0-date<=15_000} ?? false)
-        }.map(\.element)
+        let all: [Candidate] = rows.map { row in
+            candidate(row, sync: sync)
+        }
+        let eligible: [Candidate] = AnalysisRules.eligibleSeriesCandidates(all)
         var hashes=[String:UInt64]()
         let known=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0)})
         for (index,item) in eligible.enumerated(){
