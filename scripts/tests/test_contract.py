@@ -2,6 +2,7 @@
 import json
 import plistlib
 import re
+import struct
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -29,12 +30,31 @@ class ContractTests(unittest.TestCase):
         for file in main.rglob("*.kt"):
             keys = re.findall(r"(?<!android\.)R\.string\.(\w+)", file.read_text(encoding="utf-8"))
             self.assertFalse(set(keys).difference(all_keys), file)
+            source = file.read_text(encoding="utf-8")
+            if keys and "import io.github.lgg.swipemymedia.*" in source:
+                self.assertIn("import io.github.lgg.swipemymedia.R\n", source, file)
+            self.assertNotRegex(source, r"@Composable\(", file)
         ios = ROOT / "ios/SwipeMyMedia"
         swift_keys = re.findall(r'^"([^"]+)"\s*=', (ios / "en.lproj/Localizable.strings").read_text(encoding="utf-8"), re.M)
         self.assertEqual(len(swift_keys), len(set(swift_keys)))
         for file in ios.rglob("*.swift"):
             keys = re.findall(r'\bL\("([^"\\]+)"\)', file.read_text(encoding="utf-8"))
             self.assertFalse(set(keys).difference(swift_keys), file)
+
+    def test_approved_icon_format(self):
+        master = ROOT / "shared/assets/app-icon.png"
+        appicon = ROOT / "ios/SwipeMyMedia/Assets.xcassets/AppIcon.appiconset/app-icon.png"
+        def png_header(path):
+            with path.open("rb") as stream:
+                header=stream.read(29)
+            self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
+            return struct.unpack(">IIBB", header[16:26])
+        self.assertEqual(png_header(master)[:2], (1254,1254))
+        self.assertEqual(png_header(appicon)[:2], (1024,1024))
+        self.assertEqual(png_header(appicon)[3], 2)  # opaque truecolor
+        for path in ("android/app/src/main/res/drawable/app_icon.png",
+                     "ios/SwipeMyMedia/Assets.xcassets/Brand.imageset/app-icon.png","pages/app-icon.png"):
+            self.assertEqual((ROOT / path).read_bytes(), master.read_bytes())
 
     def test_installation_routes(self):
         page = (ROOT / "pages/index.html").read_text(encoding="utf-8")

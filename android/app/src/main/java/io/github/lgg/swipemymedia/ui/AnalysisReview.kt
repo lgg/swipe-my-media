@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.lgg.swipemymedia.*
+import io.github.lgg.swipemymedia.R
 import io.github.lgg.swipemymedia.core.*
 import io.github.lgg.swipemymedia.platform.LocalAnalysis
 import kotlinx.coroutines.Dispatchers
@@ -67,18 +68,19 @@ import kotlinx.coroutines.launch
                 else{
                     Text(stringResource(R.string.duplicate_summary,exact.size,bytesText(exact.sumOf{it.extraBytes?:0})?:stringResource(R.string.unknown_size)))
                     OutlinedButton({selected=exact.flatMap{group->group.items.filter{it.id!=group.suggested.id}.map{it.id}}.toSet()}){Text(stringResource(R.string.select_extra))}
-                    LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                        items(exact,key={it.digest}){group->
-                            Card{Column(Modifier.padding(10.dp)){
-                                Text(stringResource(R.string.duplicate_summary,group.items.size,bytesText(group.extraBytes)?:stringResource(R.string.unknown_size)))
-                                group.items.forEach{item->
-                                    Row(verticalAlignment=Alignment.CenterVertically){
-                                        known[item.id]?.let{Thumbnail(it,Modifier.size(76.dp).clickable{preview=item.id})}
-                                        Column(Modifier.weight(1f).padding(6.dp)){Text(known[item.id]?.name ?: "");if(item.id==group.suggested.id)Text(stringResource(R.string.suggested_keep),style=MaterialTheme.typography.bodySmall)}
-                                        Checkbox(item.id in selected,{checked->selected=if(checked)selected+item.id else selected-item.id})
+                    LazyVerticalGrid(columns=GridCells.Adaptive(130.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        exact.forEach{group->
+                            item(key="group:"+group.digest,span={GridItemSpan(maxLineSpan)}){Text(stringResource(R.string.duplicate_summary,group.items.size,bytesText(group.extraBytes)?:stringResource(R.string.unknown_size)),style=MaterialTheme.typography.titleSmall)}
+                            items(group.items,key={it.id}){item->
+                                Card{Column(Modifier.padding(6.dp)){
+                                    Box(Modifier.fillMaxWidth().aspectRatio(1f)){
+                                        known[item.id]?.let{Thumbnail(it,Modifier.fillMaxSize().clickable{preview=item.id})}
+                                        Checkbox(item.id in selected,{checked->selected=if(checked)selected+item.id else selected-item.id},modifier=Modifier.align(Alignment.TopEnd))
                                     }
-                                }
-                            }}
+                                    Text(known[item.id]?.name ?: "",maxLines=1,style=MaterialTheme.typography.bodySmall)
+                                    if(item.id==group.suggested.id)Text(stringResource(R.string.suggested_keep),style=MaterialTheme.typography.labelSmall)
+                                }}
+                            }
                         }
                     }
                     Button({confirm=true},enabled=selected.isNotEmpty()&&!submitting,modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.mark_selected))}
@@ -100,7 +102,7 @@ import kotlinx.coroutines.launch
                         LazyColumn(Modifier.weight(1f)){items(group,key={it.id}){item->
                             Row(verticalAlignment=Alignment.CenterVertically){
                                 known[item.id]?.let{Thumbnail(it,Modifier.size(80.dp).clickable{preview=item.id})}
-                                Column(Modifier.weight(1f)){Text(known[item.id]?.name?:"");Text(stringResource(if(item.id in state.selected)R.string.trash else if(item.id in state.step.untouched)R.string.unsorted else if(item.id in state.winners)R.string.suggested_keep else R.string.proposed_trash),style=MaterialTheme.typography.bodySmall)}
+                                Column(Modifier.weight(1f)){Text(known[item.id]?.name?:"");Text(stringResource(if(item.id in state.selected)R.string.trash else if(item.id in state.step.untouched)R.string.unsorted else R.string.keep),style=MaterialTheme.typography.bodySmall)}
                                 Checkbox(item.id in state.selected,{checked->setDuel(group,state.copy(selected=if(checked)state.selected+item.id else state.selected-item.id))})
                             }
                         }}

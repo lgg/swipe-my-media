@@ -57,9 +57,9 @@ struct DuelState:Codable,Equatable{
         case .left:next.untouched.subtract([a,b])
         case .right:next.champion=b;next.untouched.subtract([a,b])
         case .both:next.retained.insert(a);next.champion=b;next.untouched.subtract([a,b])
-        case .skip:next.champion=b;next.untouched.formUnion([a,b]);next.untouched.subtract(next.retained)
+        case .skip:next.untouched.insert(b);if step.next==1{next.untouched.insert(a)};next.untouched.subtract(next.retained)
         }
-        return DuelState(step:next,undo:undo+[step])
+        var result=DuelState(step:next,undo:undo+[step]);if next.next==ids.count{result.selected=result.proposed(ids)};return result
     }
     func reverse()->Self{
         guard let last=undo.last else{return self}

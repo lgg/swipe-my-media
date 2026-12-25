@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import android.content.Intent
 import android.net.Uri
 import io.github.lgg.swipemymedia.*
+import io.github.lgg.swipemymedia.R
 import io.github.lgg.swipemymedia.core.*
 
 private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Unit)
@@ -38,7 +39,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     var confirmSorting by remember{mutableStateOf(false)}
     val categories=listOf(R.string.general,R.string.appearance,R.string.sorting,R.string.playback,R.string.album_favorites,R.string.achievements,R.string.notifications,R.string.help_data)
     val settings=mutableListOf<Setting>()
-    fun add(id:Int,group:Int,content:@Composable()->Unit){settings.add(Setting(id,group,content))}
+    fun add(id:Int,group:Int,content:@Composable () -> Unit){settings.add(Setting(id,group,content))}
     fun toggle(id:Int,group:Int,value:Boolean,update:(Preferences,Boolean)->Preferences){add(id,group){Toggle(id,value){next->c.settings{update(it,next)}}}}
     add(R.string.access,R.string.general){Column{OutlinedButton(requestAccess){Text(stringResource(R.string.grant_access))};OutlinedButton({context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+context.packageName)))}){Text(stringResource(R.string.app_permissions))}}}
     add(R.string.source,R.string.general){Column{

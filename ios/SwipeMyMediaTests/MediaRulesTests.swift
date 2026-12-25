@@ -69,4 +69,19 @@ final class MediaRulesTests: XCTestCase {
         XCTAssertEqual(Set(sorted.map(\.id)).count,100_000)
         XCTAssertTrue(sorted.suffix(1000).allSatisfy{$0.bytes==nil})
     }
+    func testDuelSkipPreservesPriorWinnerAndReviewSelection(){
+        let ids=["a","b","c","d"]
+        let first=DuelState.start(ids).choose(ids,.left)
+        let skip=first.choose(ids,.skip)
+        XCTAssertEqual(skip.step.champion,"a")
+        XCTAssertEqual(skip.step.untouched,Set(["c"]))
+        let review=skip.choose(ids,.right)
+        XCTAssertEqual(review.winners,Set(["d"]))
+        XCTAssertEqual(review.selected,Set(["a","b"]))
+        XCTAssertEqual(review.reverse(),skip)
+        let pair=["a","b"]
+        let skipped=DuelState.start(pair).choose(pair,.skip)
+        XCTAssertTrue(skipped.winners.isEmpty)
+        XCTAssertTrue(skipped.selected.isEmpty)
+    }
 }

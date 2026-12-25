@@ -49,6 +49,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import io.github.lgg.swipemymedia.*
+import io.github.lgg.swipemymedia.R
 import io.github.lgg.swipemymedia.core.*
 import io.github.lgg.swipemymedia.data.AssetRow
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +62,7 @@ import java.time.format.FormatStyle
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 
-@Composable fun SwipeTheme(prefs:Preferences,content:@Composable()->Unit){
+@Composable fun SwipeTheme(prefs:Preferences,content:@Composable () -> Unit){
     val dark=when(prefs.theme){Theme.SYSTEM->isSystemInDarkTheme();Theme.AMOLED->true;Theme.LIGHT->false}
     val accent=Color(prefs.accent)
     MaterialTheme(colorScheme=if(dark)darkColorScheme(primary=accent,background=Color.Black,surface=Color(0xff18181b),
@@ -109,7 +110,7 @@ fun bytesText(value:Long?):String?=value?.let{
     "shuffle"->stringResource(R.string.shuffle)
     else->stringResource(R.string.all)
 }
-@Composable fun <T> Choice(title:String,values:List<T>,selected:T,label:@Composable(T)->String,choose:(T)->Unit){
+@Composable fun <T> Choice(title:String,values:List<T>,selected:T,label:@Composable (T) -> String,choose:(T)->Unit){
     var expanded by remember{mutableStateOf(false)}
     Box {
         OutlinedButton(onClick={expanded=true}){Text(if(title.isBlank())label(selected)else title+" · "+label(selected))}

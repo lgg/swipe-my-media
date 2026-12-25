@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.lgg.swipemymedia.*
+import io.github.lgg.swipemymedia.R
 import io.github.lgg.swipemymedia.data.LifetimeRow
 import io.github.lgg.swipemymedia.core.Kind
 import java.io.File

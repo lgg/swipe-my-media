@@ -41,7 +41,18 @@ struct AnalysisView:View {
                             ForEach(exact){group in
                                 VStack(alignment:.leading){
                                     Text(String(format:L("duplicate_summary"),group.items.count,byteText(group.extraBytes)))
-                                    ForEach(group.items){item in itemRow(item,status:item.id==group.suggested.id ? "suggested_keep":nil,checked:selected.contains(item.id)){if !selected.insert(item.id).inserted{selected.remove(item.id)}}}
+                                    LazyVGrid(columns:[GridItem(.adaptive(minimum:120),spacing:8)],spacing:8){
+                                        ForEach(group.items){item in
+                                            VStack(alignment:.leading,spacing:4){
+                                                ZStack(alignment:.topTrailing){
+                                                    PhotoThumbnail(id:item.id,library:model.photos).aspectRatio(1,contentMode:.fit).onTapGesture{preview=model.rows.first{$0.id==item.id}}
+                                                    Button{if !selected.insert(item.id).inserted{selected.remove(item.id)}}label:{AppIcon(mark:selected.contains(item.id) ? .keep:.empty,label:L("mark_selected")).padding(6).background(.regularMaterial).clipShape(RoundedRectangle(cornerRadius:7))}
+                                                }
+                                                Text(model.rows.first{$0.id==item.id}?.name ?? "").lineLimit(1).font(.caption)
+                                                if item.id==group.suggested.id{Text(L("suggested_keep")).font(.caption)}
+                                            }
+                                        }
+                                    }
                                 }.padding().background(.primary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius:12))
                             }
                         }}
@@ -66,7 +77,7 @@ struct AnalysisView:View {
                     }else{
                         Text(L("review"))
                         ScrollView{ForEach(group){item in
-                            let status=duel.selected.contains(item.id) ? "trash":duel.step.untouched.contains(item.id) ? "unsorted":duel.winners.contains(item.id) ? "suggested_keep":"proposed_trash"
+                            let status=duel.selected.contains(item.id) ? "trash":duel.step.untouched.contains(item.id) ? "unsorted":"keep"
                             itemRow(item,status:status,checked:duel.selected.contains(item.id)){
                                 var next=duel
                                 if !next.selected.insert(item.id).inserted{next.selected.remove(item.id)}

@@ -77,4 +77,18 @@ class MediaRulesTest {
         assertEquals("b",groups.single().suggested.id)
         assertEquals(3,AnalysisRules.series(listOf(a,b,c),mapOf("a" to 0L,"b" to 1L,"c" to 3L)).single().size)
     }
+    @Test fun duelSkipsDoNotErasePriorChoiceAndReviewIsExplicit(){
+        val ids=listOf("a","b","c","d")
+        val first=DuelState.start(ids).choose(ids,DuelChoice.LEFT)
+        val skip=first.choose(ids,DuelChoice.SKIP)
+        assertEquals("a",skip.step.champion)
+        assertEquals(setOf("c"),skip.step.untouched)
+        val review=skip.choose(ids,DuelChoice.RIGHT)
+        assertEquals(setOf("d"),review.winners)
+        assertEquals(setOf("a","b"),review.selected)
+        assertEquals(skip,review.reverse())
+        val skipped=ids.drop(2).let{pair->DuelState.start(pair).choose(pair,DuelChoice.SKIP)}
+        assertTrue(skipped.selected.isEmpty())
+        assertTrue(skipped.winners.isEmpty())
+    }
 }

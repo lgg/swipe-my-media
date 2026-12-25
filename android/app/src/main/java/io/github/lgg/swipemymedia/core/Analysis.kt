@@ -34,9 +34,10 @@ data class DuelState(val step:DuelStep,val undo:List<DuelStep> = emptyList(),val
             DuelChoice.LEFT -> step.copy(next=step.next+1,untouched=step.untouched-a-b)
             DuelChoice.RIGHT -> step.copy(champion=b,next=step.next+1,untouched=step.untouched-a-b)
             DuelChoice.BOTH -> step.copy(champion=b,next=step.next+1,retained=step.retained+a,untouched=step.untouched-a-b)
-            DuelChoice.SKIP -> step.copy(champion=b,next=step.next+1,untouched=step.untouched+setOf(a,b)-step.retained)
+            DuelChoice.SKIP -> step.copy(next=step.next+1,untouched=(step.untouched+b+(if(step.next==1)setOf(a)else emptySet()))-step.retained)
         }
-        return DuelState(next,undo+step)
+        val result=DuelState(next,undo+step)
+        return if(next.next==ids.size)result.copy(selected=result.proposed(ids))else result
     }
     fun reverse()=if(undo.isEmpty())this else DuelState(undo.last(),undo.dropLast(1))
     val winners get()=(step.retained+step.champion)-step.untouched
