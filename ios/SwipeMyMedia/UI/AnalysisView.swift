@@ -1,0 +1,129 @@
+import SwiftUI
+import CryptoKit
+struct AnalysisView:View {
+    @ObservedObject var model:AppModel
+    let duplicates:Bool
+    @Environment(\.dismiss) var dismiss
+    @State var exact:[DuplicateGroup]=[]
+    @State var series:[[Candidate]]=[]
+    @State var scanning=true
+    @State var progress=0
+    @State var total=0
+    @State var unreadable=0
+    @State var selected=Set<String>()
+    @State var seriesIndex=0
+    @State var duel:DuelState?
+    @State var revisions:[String:Int64?]=[:]
+    @State var confirm=false
+    @State var preview:AssetRow?
+    private let checkpoint=DuelStore()
+    private func key(_ group:[Candidate])->String{
+        let text=group.map{"\($0.id):\(String(describing:revisions[$0.id] ?? nil))"}.joined(separator:"\u{0}")
+        return "duel."+SHA256.hash(data:Data(text.utf8)).map{String(format:"%02x",$0)}.joined()
+    }
+    private func setDuel(_ group:[Candidate],_ next:DuelState){
+        do{try checkpoint.save(key(group),next);duel=next}catch{model.problem=L("error_state")}
+    }
+    var body:some View {
+        VStack{
+            HStack{IconButton(mark:.back,label:L("back")){dismiss()};Text(L(duplicates ? "duplicates":"series")).font(.headline);Spacer()}
+            if scanning{
+                ProgressView(value:total>0 ? Double(progress)/Double(total):0)
+                Text(countText(progress,total))
+            }else{
+                if unreadable>0{Text(String(format:L("analysis_unavailable"),unreadable)).font(.caption)}
+                if duplicates{
+                    if exact.isEmpty{Text(L("no_groups"))}
+                    else{
+                        Text(String(format:L("duplicate_summary"),exact.count,byteText(exact.compactMap(\.extraBytes).reduce(0,+))))
+                        Button(L("select_extra")){selected=Set(exact.flatMap{group in group.items.filter{$0.id != group.suggested.id}.map(\.id)})}
+                        ScrollView{LazyVStack(alignment:.leading,spacing:12){
+                            ForEach(exact){group in
+                                VStack(alignment:.leading){
+                                    Text(String(format:L("duplicate_summary"),group.items.count,byteText(group.extraBytes)))
+                                    LazyVGrid(columns:[GridItem(.adaptive(minimum:120),spacing:8)],spacing:8){
+                                        ForEach(group.items){item in
+                                            VStack(alignment:.leading,spacing:4){
+                                                ZStack(alignment:.topTrailing){
+                                                    PhotoThumbnail(id:item.id,library:model.photos).aspectRatio(1,contentMode:.fit).onTapGesture{preview=model.rows.first{$0.id==item.id}}
+                                                    Button{if !selected.insert(item.id).inserted{selected.remove(item.id)}}label:{AppIcon(mark:selected.contains(item.id) ? .keep:.empty,label:L("mark_selected")).padding(6).background(.regularMaterial).clipShape(RoundedRectangle(cornerRadius:7))}
+                                                }
+                                                Text(model.rows.first{$0.id==item.id}?.name ?? "").lineLimit(1).font(.caption)
+                                                if item.id==group.suggested.id{Text(L("suggested_keep")).font(.caption)}
+                                            }
+                                        }
+                                    }
+                                }.padding().background(.primary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius:12))
+                            }
+                        }}
+                        Button(L("mark_selected")){confirm=true}.buttonStyle(.borderedProminent).disabled(selected.isEmpty)
+                    }
+                }else if seriesIndex>=series.count {Text(L("no_groups"))}
+                else if let duel {
+                    let group=series[seriesIndex],ids=group.map(\.id)
+                    if duel.step.next<group.count,let a=group.first(where:{$0.id==duel.step.champion}){
+                        let b=group[duel.step.next]
+                        Text(countText(duel.step.next,group.count-1))
+                        HStack{
+                            ForEach([a,b]){item in
+                                VStack{PhotoThumbnail(id:item.id,library:model.photos).onTapGesture{preview=model.rows.first{$0.id==item.id}};Button(L("keep")){setDuel(group,duel.choose(ids,item.id==a.id ? .left:.right))}}
+                            }
+                        }
+                        HStack{
+                            Button(L("keep_both")){setDuel(group,duel.choose(ids,.both))}
+                            Button(L("skip")){setDuel(group,duel.choose(ids,.skip))}
+                            Button(L("undo")){setDuel(group,duel.reverse())}.disabled(duel.undo.isEmpty)
+                        }
+                    }else{
+                        Text(L("review"))
+                        ScrollView{ForEach(group){item in
+                            let status=duel.selected.contains(item.id) ? "trash":duel.step.untouched.contains(item.id) ? "unsorted":"keep"
+                            itemRow(item,status:status,checked:duel.selected.contains(item.id)){
+                                var next=duel
+                                if !next.selected.insert(item.id).inserted{next.selected.remove(item.id)}
+                                setDuel(group,next)
+                            }
+                        }}
+                        Button(L("select_rejected")){var next=duel;next.selected=duel.proposed(ids);setDuel(group,next)}
+                        HStack{Button(L("undo")){setDuel(group,duel.reverse())}.disabled(duel.undo.isEmpty);Button(L("confirm")){confirm=true}.buttonStyle(.borderedProminent)}
+                    }
+                }
+            }
+        }.padding()
+        .task {
+            let analyzer=LocalAnalysis(library:model.photos,database:model.store)
+            let ids=Set(model.scoped.map(\.id))
+            let rows=model.rows.filter{ids.contains($0.id)&&$0.decision != Decision.pending.rawValue&&(duplicates||$0.decision==Decision.unsorted.rawValue)}
+            revisions=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0.revised)})
+            if duplicates{let result=await analyzer.duplicates(rows,sync:model.preferences.systemFavorites){a,b in progress=a;total=b};exact=result.0;unreadable=result.1}
+            else{
+                let result=await analyzer.series(rows,sync:model.preferences.systemFavorites){a,b in progress=a;total=b};series=result.0;unreadable=result.1
+                if let group=series.first{duel=checkpoint.read(key(group),ids:group.map(\.id))}
+            }
+            scanning=false
+        }
+        .fullScreenCover(item:$preview){FullscreenPreview(row:$0,model:model)}
+        .alert(L(duplicates ? "mark_selected":"duel_confirm"),isPresented:$confirm){
+            Button(L("confirm")){
+                if duplicates{if model.commitAnalysis(trash:selected,keep:[],revisions:revisions){dismiss()}}
+                else if let duel{
+                    let group=series[seriesIndex]
+                    let keep=Set(group.map(\.id)).subtracting(duel.selected).subtracting(duel.step.untouched)
+                    if model.commitAnalysis(trash:duel.selected,keep:keep,revisions:revisions){
+                        checkpoint.clear(key(group));seriesIndex+=1
+                        if seriesIndex<series.count{let next=series[seriesIndex];self.duel=checkpoint.read(key(next),ids:next.map(\.id))}else{self.duel=nil}
+                    }
+                }
+            }
+            Button(L("cancel"),role:.cancel){}
+        }
+    }
+    func itemRow(_ item:Candidate,status:String?,checked:Bool,toggle:@escaping()->Void)->some View {
+        HStack{
+            PhotoThumbnail(id:item.id,library:model.photos).frame(width:76,height:76).onTapGesture{preview=model.rows.first{$0.id==item.id}}
+            VStack(alignment:.leading){Text(model.rows.first{$0.id==item.id}?.name ?? "");if let status{Text(L(status)).font(.caption)}}
+            Spacer()
+            Button(action:toggle){AppIcon(mark:checked ? .keep:.empty,label:L("mark_selected"))}
+        }
+    }
+}

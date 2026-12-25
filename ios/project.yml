@@ -1,0 +1,52 @@
+name: SwipeMyMedia
+options:
+  bundleIdPrefix: io.github.lgg
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "26.3"
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift
+    exactVersion: 7.5.0
+targets:
+  SwipeMyMedia:
+    type: application
+    platform: iOS
+    sources:
+      - path: SwipeMyMedia
+        excludes: [Info.plist]
+      - path: ../licenses
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.lgg.swipemymedia
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: SwipeMyMedia/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - package: GRDB
+  SwipeMyMediaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - SwipeMyMediaTests
+      - path: ../shared/test-fixtures
+        buildPhase: resources
+    dependencies:
+      - target: SwipeMyMedia
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: 5.0
+schemes:
+  SwipeMyMedia:
+    build:
+      targets:
+        SwipeMyMedia: all
+    test:
+      targets:
+        - SwipeMyMediaTests

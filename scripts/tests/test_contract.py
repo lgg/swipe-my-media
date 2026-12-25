@@ -1,0 +1,96 @@
+"""Static cross-platform contract tests (native behavior is covered by platform suites)."""
+import json
+import plistlib
+import re
+import struct
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+class ContractTests(unittest.TestCase):
+    def test_platform_identity_and_minimum_targets(self):
+        gradle = (ROOT / "android/app/build.gradle.kts").read_text()
+        project = (ROOT / "ios/project.yml").read_text()
+        self.assertIn('applicationId = "io.github.lgg.swipemymedia"', gradle)
+        self.assertIn("minSdk = 30", gradle)
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER: io.github.lgg.swipemymedia", project)
+        self.assertIn('iOS: "16.0"', project)
+        info = plistlib.loads((ROOT / "ios/SwipeMyMedia/Info.plist").read_bytes())
+        self.assertIn("NSPhotoLibraryUsageDescription", info)
+        self.assertIn("io.github.lgg.swipemymedia.threshold", info["BGTaskSchedulerPermittedIdentifiers"])
+
+    def test_localization_resource_references(self):
+        main = ROOT / "android/app/src/main"
+        all_keys = []
+        for resource in (main / "res/values").glob("*.xml"):
+            all_keys += [n.attrib["name"] for n in ET.parse(resource).getroot() if n.tag in ("string", "plurals")]
+        self.assertEqual(len(all_keys), len(set(all_keys)))
+        for file in main.rglob("*.kt"):
+            keys = re.findall(r"(?<!android\.)R\.string\.(\w+)", file.read_text(encoding="utf-8"))
+            self.assertFalse(set(keys).difference(all_keys), file)
+            source = file.read_text(encoding="utf-8")
+            if keys and "import io.github.lgg.swipemymedia.*" in source:
+                self.assertIn("import io.github.lgg.swipemymedia.R\n", source, file)
+            self.assertNotRegex(source, r"@Composable\(", file)
+        ios = ROOT / "ios/SwipeMyMedia"
+        swift_keys = re.findall(r'^"([^"]+)"\s*=', (ios / "en.lproj/Localizable.strings").read_text(encoding="utf-8"), re.M)
+        self.assertEqual(len(swift_keys), len(set(swift_keys)))
+        for file in ios.rglob("*.swift"):
+            keys = re.findall(r'\bL\("([^"\\]+)"\)', file.read_text(encoding="utf-8"))
+            self.assertFalse(set(keys).difference(swift_keys), file)
+
+    def test_approved_icon_format(self):
+        master = ROOT / "shared/assets/app-icon.png"
+        appicon = ROOT / "ios/SwipeMyMedia/Assets.xcassets/AppIcon.appiconset/app-icon.png"
+        def png_header(path):
+            with path.open("rb") as stream:
+                header=stream.read(29)
+            self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
+            return struct.unpack(">IIBB", header[16:26])
+        self.assertEqual(png_header(master)[:2], (1254,1254))
+        self.assertEqual(png_header(appicon)[:2], (1024,1024))
+        self.assertEqual(png_header(appicon)[3], 2)  # opaque truecolor
+        for path in ("android/app/src/main/res/drawable/app_icon.png",
+                     "ios/SwipeMyMedia/Assets.xcassets/Brand.imageset/app-icon.png","pages/app-icon.png"):
+            self.assertEqual((ROOT / path).read_bytes(), master.read_bytes())
+
+    def test_installation_routes(self):
+        page = (ROOT / "pages/index.html").read_text(encoding="utf-8")
+        script = (ROOT / "pages/install.js").read_text(encoding="utf-8")
+        self.assertIn("obtainium://add/https://github.com/lgg/swipe-my-media", page)
+        self.assertIn("https://lgg.github.io/swipe-my-media/source.json", page)
+        for route in ("altstore://source?url=", "sidestore://source?url=", "livecontainer://install?url="):
+            self.assertIn(route, script)
+        for file in ("SwipeMyMedia-android.apk", "SwipeMyMedia-ios.ipa", "SHA256SUMS.txt"):
+            self.assertIn(file, script)
+        self.assertIn("encodeURIComponent", script)
+
+    def test_release_gates_and_signing_configuration(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn("runs-on: windows-2022", ci)
+        self.assertIn("runs-on: macos-15", ci)
+        self.assertIn("Xcode_26.3.app", ci)
+        self.assertNotIn("self-hosted", ci)
+        self.assertEqual(set(re.findall(r"secrets\.(ANDROID_\w+)", ci)),
+                         {"ANDROID_KEYSTORE_BASE64","ANDROID_KEYSTORE_PASSWORD","ANDROID_KEY_ALIAS","ANDROID_KEY_PASSWORD"})
+        self.assertIn("--ks-type PKCS12", ci)
+        self.assertIn("retention-days: 1", ci)
+        self.assertIn("Verified source tree differs from master", release)
+        self.assertIn("Artifact revision mismatch", release)
+        self.assertIn("refusing replacement", release)
+        self.assertNotIn("assembleRelease", release)
+        self.assertNotIn("xcodebuild build", release)
+        self.assertIn("gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir published", release)
+        self.assertIn("needs: [promote, verify-publication]", release)
+        self.assertIn("Branch changed; refusing to delete unverified work", release)
+        self.assertIn("Expected a stable public release", release)
+
+    def test_shared_fixture_is_well_formed(self):
+        fixture = json.loads((ROOT / "shared/test-fixtures/catalog-contract.json").read_text())
+        ids = [row["id"] for row in fixture["assets"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for order in fixture["orders"].values():
+            self.assertEqual(set(order), set(ids))

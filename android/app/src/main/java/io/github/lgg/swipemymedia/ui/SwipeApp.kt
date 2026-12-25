@@ -1,0 +1,522 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package io.github.lgg.swipemymedia.ui
+
+import android.app.PendingIntent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Size
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import io.github.lgg.swipemymedia.platform.MediaStoreLibrary
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import io.github.lgg.swipemymedia.*
+import io.github.lgg.swipemymedia.R
+import io.github.lgg.swipemymedia.core.*
+import io.github.lgg.swipemymedia.data.AssetRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+
+@Composable fun SwipeTheme(prefs:Preferences,content:@Composable () -> Unit){
+    val dark=when(prefs.theme){Theme.SYSTEM->isSystemInDarkTheme();Theme.AMOLED->true;Theme.LIGHT->false}
+    val accent=Color(prefs.accent)
+    MaterialTheme(colorScheme=if(dark)darkColorScheme(primary=accent,background=Color.Black,surface=Color(0xff18181b),
+        onBackground=Color(0xffe7e7e7),onSurface=Color(0xffe7e7e7),onPrimary=Color.Black)
+        else lightColorScheme(primary=accent,background=Color(0xfffafafa),surface=Color.White,onBackground=Color(0xff18181b),onSurface=Color(0xff18181b),onPrimary=Color.Black),
+        content=content)
+}
+fun Section.label()=when(this){Section.HOME->R.string.home;Section.DELETION_QUEUE->R.string.deletion_queue;Section.STATISTICS->R.string.statistics;Section.SETTINGS->R.string.settings;Section.GUIDE->R.string.guide;Section.HISTORY->R.string.history;Section.ACHIEVEMENTS->R.string.achievements}
+fun Section.icon()=when(this){Section.HOME->Mark.HOME;Section.DELETION_QUEUE->Mark.TRASH;Section.STATISTICS->Mark.STATS;Section.SETTINGS->Mark.SETTINGS;Section.GUIDE->Mark.GUIDE;Section.HISTORY->Mark.HISTORY;Section.ACHIEVEMENTS->Mark.AWARD}
+fun Action.label()=when(this){Action.KEEP->R.string.keep;Action.ALBUM->R.string.album;Action.SKIP->R.string.skip;Action.TRASH->R.string.trash;Action.FAVORITE->R.string.favorite;Action.NONE->R.string.none}
+fun Action.icon()=when(this){Action.KEEP->Mark.KEEP;Action.ALBUM->Mark.ALBUM;Action.SKIP->Mark.SKIP;Action.TRASH->Mark.TRASH;Action.FAVORITE->Mark.FAVORITE;Action.NONE->Mark.EMPTY}
+fun Action.tint()=when(this){Action.KEEP->Color(0xff26b96a);Action.ALBUM->Color(0xff409cff);Action.SKIP->Color(0xffff9f0a);Action.TRASH->Color(0xffff453a);Action.FAVORITE->Color(0xfff472b6);Action.NONE->Color.Gray}
+fun Scope.label()=when(this){Scope.ALL->R.string.all;Scope.SCREENSHOTS->R.string.screenshots;Scope.SCREEN_RECORDINGS->R.string.screen_recordings;Scope.VIDEOS->R.string.videos}
+fun Mode.label()=when(this){Mode.MONTH->R.string.month;Mode.SIZE->R.string.size;Mode.BATCH->R.string.batch;Mode.ALL->R.string.ungrouped}
+fun Order.label()=when(this){Order.OLDEST->R.string.oldest;Order.NEWEST->R.string.newest;Order.LARGEST->R.string.largest;Order.SMALLEST->R.string.smallest;Order.RANDOM->R.string.random}
+fun CatalogOrder.label()=when(this){CatalogOrder.OLDEST->R.string.oldest;CatalogOrder.NEWEST->R.string.newest;CatalogOrder.LARGEST->R.string.largest;CatalogOrder.SMALLEST->R.string.smallest;CatalogOrder.FEWEST->R.string.fewest;CatalogOrder.MOST->R.string.most;CatalogOrder.RANDOM->R.string.random}
+@Composable fun SmallIcon(mark:Mark,label:Int,enabled:Boolean=true,click:()->Unit){IconButton(onClick=click,enabled=enabled){AppIcon(mark,stringResource(label),color=if(enabled)LocalContentColor.current else Color.Gray)}}
+fun knownVolume(rows:List<io.github.lgg.swipemymedia.data.LifetimeRow>):Long? {
+    val trashed=rows.filter{it.trashed}
+    return if(trashed.isNotEmpty()&&trashed.none{it.trashBytes!=null})null else trashed.sumOf{it.trashBytes?:0}
+}
+@Composable fun dateTimeText(epochMillis:Long,prefs:Preferences):String {
+    val context=LocalContext.current
+    val date=java.util.Date(epochMillis)
+    val d=if(prefs.dateFormat=="automatic")android.text.format.DateFormat.getDateFormat(context) else java.text.SimpleDateFormat(prefs.dateFormat,java.util.Locale.getDefault())
+    val t=if(prefs.timeFormat=="automatic")android.text.format.DateFormat.getTimeFormat(context) else java.text.SimpleDateFormat(if(prefs.timeFormat=="24")"HH:mm" else "h:mm a",java.util.Locale.getDefault())
+    return d.format(date)+" "+t.format(date)
+}
+fun bytesText(value:Long?):String?=value?.let{
+    val scales=listOf("B","KB","MB","GB","TB")
+    var n=it.toDouble();var idx=0
+    while(n>=1000 && idx<scales.lastIndex){n/=1000;idx++}
+    java.text.NumberFormat.getNumberInstance().apply{maximumFractionDigits=if(idx==0)0 else 1}.format(n)+" "+scales[idx]
+}
+@Composable fun Catalog.title():String=when(titleKey){
+    "month"->month?.format(DateTimeFormatter.ofPattern("LLLL yyyy")) ?: stringResource(R.string.unknown_date)
+    "unknown_date"->stringResource(R.string.unknown_date)
+    "top"->stringResource(R.string.top,number?:0)
+    "batch"->stringResource(R.string.batch_number,number?:0)
+    "size_gb"->stringResource(R.string.size_gb)
+    "size_100mb"->stringResource(R.string.size_100mb)
+    "size_10mb"->stringResource(R.string.size_10mb)
+    "size_small"->stringResource(R.string.size_small)
+    "size_unknown"->stringResource(R.string.unknown_size)
+    "shuffle"->stringResource(R.string.shuffle)
+    else->stringResource(R.string.all)
+}
+@Composable fun <T> Choice(title:String,values:List<T>,selected:T,label:@Composable (T) -> String,choose:(T)->Unit){
+    var expanded by remember{mutableStateOf(false)}
+    Box {
+        OutlinedButton(onClick={expanded=true}){Text(if(title.isBlank())label(selected)else title+" · "+label(selected))}
+        DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}){
+            values.forEach{item->DropdownMenuItem(text={Text(label(item))},onClick={choose(item);expanded=false})}
+        }
+    }
+}
+@Composable fun SwipeApp(c:AppController,access:Boolean,requestAccess:()->Unit,native:(PendingIntent)->Unit,chooseDirectory:()->Unit){
+    var wizard by remember{mutableStateOf(false)}
+    var analysisMode by remember{mutableStateOf<Boolean?>(null)}
+    LaunchedEffect(c.rows,c.pending,c.scanComplete,c.prefs.includeVideos,c.prefs.includeScreenshots,c.prefs.includeRecordings){c.checkCompletion(access)}
+    if(!c.prefs.onboarded || wizard){
+        Wizard(c,requestAccess,chooseDirectory){c.settings{it.copy(onboarded=true)};wizard=false}
+        return
+    }
+    Box(Modifier.fillMaxSize()){
+    if(c.reviewSorted!=null){
+        SortedReview(c,c.reviewSorted!!){c.reviewSorted=null}
+    }else if(analysisMode!=null){
+        AnalysisReview(c,analysisMode!!){analysisMode=null}
+    }else if(c.activeCatalog!=null){
+        Viewer(c,native)
+    }else{
+        Scaffold(
+            topBar={
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(stringResource(c.section.label()),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+                    if(!c.prefs.bottomNavigation)c.prefs.sections.forEach{section->SmallIcon(section.icon(),section.label()){c.section=section}}
+                    var menu by remember{mutableStateOf(false)}
+                    Box{SmallIcon(Mark.MORE,R.string.overflow){menu=true}
+                        DropdownMenu(menu,{menu=false}){Section.entries.forEach{section->DropdownMenuItem(text={Text(stringResource(section.label()))},onClick={c.section=section;menu=false})}}
+                    }
+                }
+            },
+            bottomBar={if(c.prefs.bottomNavigation)NavigationBar(containerColor=MaterialTheme.colorScheme.surface){
+                c.prefs.sections.forEach{section->NavigationBarItem(
+                    selected=c.section==section,onClick={c.section=section},icon={AppIcon(section.icon(),stringResource(section.label()))},
+                    label={Text(stringResource(section.label()))},alwaysShowLabel=false)
+                }
+            }}
+        ){padding->
+            Box(Modifier.fillMaxSize().padding(padding)){
+                when(c.section){
+                    Section.HOME->if(access)Home(c){analysisMode=it}else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.access));Button(requestAccess){Text(stringResource(R.string.grant_access))}}
+                    Section.DELETION_QUEUE->TrashQueue(c,native)
+                    Section.STATISTICS->Statistics(c)
+                    Section.SETTINGS->Settings(c,chooseDirectory,requestAccess,{wizard=true})
+                    Section.GUIDE->Guide(c)
+                    Section.HISTORY->LazyColumn(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                        if(c.history.isEmpty())item{Text(stringResource(R.string.no_history))}
+                        items(c.history,key={it.seq}){h->Row(verticalAlignment=Alignment.CenterVertically){AppIcon(Action.valueOf(h.action).icon(),stringResource(Action.valueOf(h.action).label()));Spacer(Modifier.width(10.dp));Column{Text(stringResource(Action.valueOf(h.action).label()));Text(dateTimeText(h.eventTime,c.prefs),style=MaterialTheme.typography.bodySmall);if(h.undone||h.invalidated)Text(stringResource(if(h.undone)R.string.action_undone else R.string.undo_unavailable),style=MaterialTheme.typography.labelSmall)}}}
+                    }
+                    Section.ACHIEVEMENTS->Achievements(c)
+                }
+            }
+        }
+    }
+    if(c.prefs.achievements&&c.prefs.achievementAnimation)AnimatedVisibility(c.achievementNotice,modifier=Modifier.align(Alignment.TopCenter).padding(top=8.dp),enter=fadeIn(),exit=fadeOut()){
+        Surface(shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surface,tonalElevation=4.dp){Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){AppIcon(Mark.AWARD,stringResource(R.string.achievement_unlocked));Spacer(Modifier.width(6.dp));Text(stringResource(R.string.achievement_unlocked))}}
+    }
+    }
+    if(c.celebrate)AlertDialog(onDismissRequest={c.celebrate=false},title={Text(stringResource(R.string.library_complete))},confirmButton={if(c.prefs.stories)TextButton({c.offerStory()}){Text(stringResource(R.string.share))}else TextButton({c.celebrate=false}){Text(stringResource(R.string.dismiss))}},dismissButton={TextButton({c.celebrate=false}){Text(stringResource(R.string.dismiss))}})
+    if(c.story)StoryDialog(c){c.story=false}
+    if(c.stopStoryPrompt&&!c.story&&!c.celebrate)AlertDialog(onDismissRequest={c.stopStoryPrompt=false},text={Text(stringResource(R.string.stop_story))},confirmButton={TextButton({c.settings{it.copy(stories=false)};c.stopStoryPrompt=false}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({c.stopStoryPrompt=false}){Text(stringResource(R.string.cancel))}})
+    c.problem?.let{message->AlertDialog(onDismissRequest={c.problem=null},text={Text(stringResource(message))},confirmButton={TextButton({c.problem=null}){Text(stringResource(R.string.dismiss))}})}
+}
+@Composable fun Home(c:AppController,analysis:(Boolean)->Unit){
+    val overall=MediaRules.progress(c.media,c.pending.size,c.scanComplete,c.adequateAccess)
+    val ratio=if(overall.total==0)0f else overall.processed.toFloat()/overall.total
+    val catalogs=c.catalogs.filter{!c.prefs.hideCompleted || !it.complete}
+    var scopePrompt by remember{mutableStateOf<Scope?>(null)}
+    Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
+        LinearProgressIndicator(progress={ratio},modifier=Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(8.dp)))
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            Text(stringResource(R.string.percent,(ratio*100).toInt()));Text(stringResource(R.string.count_total,overall.processed,overall.total))
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical=10.dp)){
+            Metric(c.lifetime.count{it.sorted}.toString(),stringResource(R.string.sorted),Modifier.weight(1f))
+            Metric(c.lifetime.count{it.trashed}.toString()+" / "+(bytesText(knownVolume(c.lifetime))?:stringResource(R.string.unknown_size)),stringResource(R.string.sent_to_trash),Modifier.weight(1f))
+        }
+        if(!c.adequateAccess)Text(stringResource(R.string.limited),style=MaterialTheme.typography.bodySmall)
+        if(c.indexStatus)Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
+            if(c.syncing&&c.discovered>0){LinearProgressIndicator(progress={c.indexed.toFloat().div(c.discovered).coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.index_progress,c.indexed,c.discovered),style=MaterialTheme.typography.bodySmall)}
+            else if(c.indexDone){LinearProgressIndicator(progress={1f},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.index_complete),style=MaterialTheme.typography.bodySmall)}
+            else{LinearProgressIndicator(Modifier.fillMaxWidth());Text(stringResource(R.string.indexed_count,c.indexed),style=MaterialTheme.typography.bodySmall)}
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedButton(onClick={c.start(c.shuffleCatalog(),true)},modifier=Modifier.weight(1f)){AppIcon(Mark.SHUFFLE,stringResource(R.string.shuffle));Text(stringResource(R.string.shuffle),modifier=Modifier.padding(start=5.dp))}
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedButton(onClick={analysis(false)},modifier=Modifier.weight(1f)){AppIcon(Mark.SERIES,stringResource(R.string.series));Text(stringResource(R.string.series))}
+            OutlinedButton(onClick={analysis(true)},modifier=Modifier.weight(1f)){AppIcon(Mark.DUPLICATES,stringResource(R.string.duplicates));Text(stringResource(R.string.duplicates))}
+        }
+        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(Scope.entries){scope->FilterChip(selected=c.scope==scope,onClick={
+            val excluded=when(scope){Scope.ALL->false;Scope.SCREENSHOTS->!c.prefs.includeScreenshots;Scope.VIDEOS->!c.prefs.includeVideos;Scope.SCREEN_RECORDINGS->!c.prefs.includeRecordings||!c.prefs.includeVideos}
+            if(excluded)scopePrompt=scope else c.selectScope(scope)
+        },label={Text(stringResource(scope.label()))})}}
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Choice("",Mode.entries,c.prefs.mode,{stringResource(it.label())}){c.settings{p->p.copy(mode=it)}}
+            Spacer(Modifier.weight(1f))
+            Choice("",CatalogOrder.entries,c.prefs.catalogOrder,{stringResource(it.label())}){c.settings{p->p.copy(catalogOrder=it)}}
+            SmallIcon(if(c.prefs.grid)Mark.LIST else Mark.GRID,if(c.prefs.grid)R.string.list else R.string.grid){c.settings{it.copy(grid=!it.grid)}}
+        }
+        if(catalogs.isEmpty()&&!c.syncing)Text(stringResource(R.string.no_media),Modifier.padding(20.dp))
+        LazyVerticalGrid(columns=if(c.prefs.grid)GridCells.Adaptive(150.dp)else GridCells.Fixed(1),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            var completedSection=false
+            catalogs.forEach{catalog->
+                if(catalog.complete&&!completedSection){completedSection=true;item(span={GridItemSpan(maxLineSpan)},key="completed-section"){Text(stringResource(R.string.completed),style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=6.dp))}}
+                item(key=catalog.id){
+                Card(onClick={if(catalog.complete)c.reviewSorted=catalog else c.start(catalog)}){
+                    Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        val cover=c.rows.firstOrNull{row->row.id==catalog.assets.firstOrNull()?.id}
+                        if(cover!=null && c.prefs.grid)Thumbnail(cover,Modifier.fillMaxWidth().height(100.dp))
+                        Text(catalog.title(),style=MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.count_total,catalog.unsorted,catalog.assets.size),style=MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator(progress={if(catalog.assets.isEmpty())0f else 1f-catalog.unsorted.toFloat()/catalog.assets.size},modifier=Modifier.fillMaxWidth())
+                        if(catalog.complete)Text(stringResource(R.string.completed),style=MaterialTheme.typography.labelSmall)
+                        else if(catalog.assets.any{it.decision!=Decision.UNSORTED})TextButton({c.reviewSorted=catalog}){Text(stringResource(R.string.sorted))}
+                    }
+                }
+            }
+            }
+        }
+    }
+    scopePrompt?.let{scope->AlertDialog(onDismissRequest={scopePrompt=null},text={Text(stringResource(R.string.scope_disabled))},confirmButton={TextButton({
+        c.settings{p->when(scope){Scope.VIDEOS->p.copy(includeVideos=true);Scope.SCREENSHOTS->p.copy(includeScreenshots=true);Scope.SCREEN_RECORDINGS->p.copy(includeVideos=true,includeRecordings=true);Scope.ALL->p}}
+        c.selectScope(scope);scopePrompt=null
+    }){Text(stringResource(R.string.enable_scope))}},dismissButton={TextButton({scopePrompt=null}){Text(stringResource(R.string.cancel))}})}
+}
+@Composable fun Metric(number:String,label:String,modifier:Modifier=Modifier){Column(modifier,horizontalAlignment=Alignment.CenterHorizontally){Text(number,style=MaterialTheme.typography.titleLarge);Text(label,style=MaterialTheme.typography.bodySmall)}}
+@Composable fun Thumbnail(row:AssetRow,modifier:Modifier=Modifier){
+    val context=LocalContext.current
+    val image by produceState<Bitmap?>(null,row.uri,row.revised){value=withContext(Dispatchers.IO){
+        try{context.contentResolver.loadThumbnail(Uri.parse(row.uri),Size(320,320),null)}catch(_:Exception){null}
+    }}
+    Box(modifier.background(MaterialTheme.colorScheme.surface),contentAlignment=Alignment.Center){
+        image?.let{Image(it.asImageBitmap(),row.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+            ?: AppIcon(Mark.EMPTY,stringResource(R.string.preview))
+    }
+}
+@Composable fun Viewer(c:AppController,native:(PendingIntent)->Unit){
+    val row=c.current
+    var chooseAlbum by remember{mutableStateOf(false)}
+    val catalog=c.activeCatalog?:return
+    val context=LocalContext.current
+    val unsortedIDs=remember(c.rows){c.rows.filter{it.decision==Decision.UNSORTED.name}.mapTo(HashSet()){it.id}}
+    BackHandler{c.exit()}
+    LaunchedEffect(row?.id,c.queueIDs,c.skippedIDs,c.scanComplete){if(row==null)c.completeCatalog()}
+    fun perform(action:Action){
+        if(c.busy||c.shufflePaused)return
+        when(action){
+            Action.ALBUM->{c.loadAlbums();chooseAlbum=true}
+            Action.FAVORITE->if(c.prefs.systemFavorites && row!=null)c.prepareFavorite(row,native)else c.localAction(action)
+            else->c.localAction(action)
+        }
+    }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(10.dp)){
+        Row(verticalAlignment=Alignment.CenterVertically){
+            SmallIcon(Mark.BACK,R.string.back){c.exit()};Spacer(Modifier.weight(1f))
+            if(c.prefs.progress)Column(Modifier.weight(3f),horizontalAlignment=Alignment.CenterHorizontally){val total=catalog.assets.size.coerceAtLeast(c.queueIDs.size);val processed=(total-c.queueIDs.count{q->q in unsortedIDs}).coerceIn(0,total);LinearProgressIndicator(progress={if(total==0)0f else processed.toFloat()/total},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.count_total,processed,total))}
+            Spacer(Modifier.weight(1f));SmallIcon(Mark.UNDO,R.string.undo,!c.busy){c.undo(native)}
+        }
+        if(c.shufflePaused && row!=null){Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.session_limit));Button({c.restartShuffleLimit()}){Text(stringResource(R.string.continue_label))};TextButton({c.exit()}){Text(stringResource(R.string.back))}}}
+        else if(row==null){
+            Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+                val skipped=c.skippedIDs.count{it in unsortedIDs}
+                if(skipped>0){Text(stringResource(R.string.skipped_remaining,skipped));Button({c.reviewSkipped()}){Text(stringResource(R.string.review_skipped))}}
+                else{Text(stringResource(R.string.finished));if(c.pending.isNotEmpty())Button({c.exit();c.section=Section.DELETION_QUEUE}){Text(stringResource(R.string.review))}}
+                TextButton({c.exit()}){Text(stringResource(R.string.back))}
+            }
+        }else{
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center){
+                if(c.prefs.creationDate)Text(if(row.created!=null)dateTimeText(row.created,c.prefs) else stringResource(R.string.unknown_date),style=MaterialTheme.typography.bodySmall)
+                if(c.prefs.fileSize)Text("  "+(bytesText(row.bytes)?:stringResource(R.string.unknown_size)),style=MaterialTheme.typography.bodySmall)
+            }
+            if(c.prefs.filename)Text(row.name,style=MaterialTheme.typography.bodySmall)
+            var dx by remember(row.id){mutableFloatStateOf(0f)};var dy by remember(row.id){mutableFloatStateOf(0f)}
+            var zoom by remember(row.id){mutableFloatStateOf(1f)};var pan by remember(row.id){mutableStateOf(Offset.Zero)}
+            val animatedX by animateFloatAsState(dx,label="x");val animatedY by animateFloatAsState(dy,label="y")
+            fun direction()=if(abs(dx)>abs(dy)){if(dx>0)Direction.RIGHT else Direction.LEFT}else{if(dy>0)Direction.DOWN else Direction.UP}
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                Box(Modifier.fillMaxSize().semantics{customActions=Action.entries.filter{it!=Action.NONE}.map{action->CustomAccessibilityAction(context.getString(action.label())){perform(action);true}}}
+                    .pointerInput(row.id){detectTapGestures(onDoubleTap={zoom=if(zoom>1f)1f else 2f;if(zoom==1f)pan=Offset.Zero})}
+                    .pointerInput(row.id,c.prefs.bindings,c.prefs.sensitivity){
+                        awaitEachGesture{
+                            awaitFirstDown(requireUnconsumed=false)
+                            var multiple=false
+                            var pressed=true
+                            while(pressed){
+                                val event=awaitPointerEvent()
+                                pressed=event.changes.any{it.pressed}
+                                if(event.changes.count{it.pressed}>1){multiple=true;zoom=(zoom*event.calculateZoom()).coerceIn(1f,4f);dx=0f;dy=0f}
+                                if(multiple||zoom>1f){
+                                    val motion=event.calculatePan()
+                                    val boundX=size.width*(zoom-1f)/2;val boundY=size.height*(zoom-1f)/2
+                                    pan=Offset((pan.x+motion.x).coerceIn(-boundX,boundX),(pan.y+motion.y).coerceIn(-boundY,boundY))
+                                    event.changes.forEach{if(it.pressed)it.consume()}
+                                }else if(event.changes.none{it.isConsumed}){
+                                    val motion=event.changes.firstOrNull()?.positionChange()?:Offset.Zero
+                                    dx+=motion.x;dy+=motion.y
+                                    if(abs(dx)+abs(dy)>12f)event.changes.forEach{it.consume()}
+                                }
+                            }
+                            if(!multiple&&zoom<=1f){
+                                val limit=(if(abs(dx)>=abs(dy))size.width else size.height)*when(c.prefs.sensitivity){Sensitivity.EASY->0.13f;Sensitivity.STANDARD->0.22f;Sensitivity.STRICT->0.33f}
+                                if(maxOf(abs(dx),abs(dy))>=limit)perform(c.prefs.bindings.getValue(direction()))
+                            }
+                            dx=0f;dy=0f
+                        }
+                    }.graphicsLayer{translationX=animatedX+pan.x;translationY=animatedY+pan.y;rotationZ=animatedX/50f;scaleX=zoom;scaleY=zoom}){
+                    MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio}){if(c.prefs.autoAdvance)c.localAction(Action.SKIP)}
+                }
+                if(abs(dx)+abs(dy)>18){val action=c.prefs.bindings.getValue(direction());AppIcon(action.icon(),stringResource(action.label()),Modifier.align(Alignment.TopCenter).padding(16.dp).size(54.dp),action.tint())}
+            }
+            if(c.prefs.quickAlbums){
+                LaunchedEffect(row.id){c.loadAlbums()}
+                val recent=orderedAlbums(c.nativeAlbums,c.albumPrefs,c.prefs.albumOrder).filter{album->c.albumPrefs.any{it.id==album.id&&(it.pinned||it.used>0)}}.take(6)
+                LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){items(recent,key={it.id}){album->AssistChip(onClick={c.prepareMove(row,album.path,native)},label={Text(album.title)})}}
+            }
+            if(c.prefs.actionButtons)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
+                Action.entries.filter{it!=Action.NONE}.forEach{action->IconButton(onClick={perform(action)},enabled=!c.busy){AppIcon(action.icon(),stringResource(action.label()),color=action.tint())}}
+            }
+        }
+    }
+    if(chooseAlbum&&row!=null)AlbumPicker(c,row,{chooseAlbum=false},{dest->chooseAlbum=false;c.prepareMove(row,dest,native)})
+}
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable fun MediaView(row:AssetRow,p:Preferences,audio:Boolean,toggleAudio:()->Unit,end:()->Unit={}){
+    val context=LocalContext.current
+    val video=row.kind==Kind.VIDEO.name||row.kind==Kind.SCREEN_RECORDING.name
+    if(video){
+        var retry by remember(row.id){mutableIntStateOf(0)}
+        val player=remember(row.id,retry){ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(Uri.parse(row.uri)));prepare();playWhenReady=p.autoplay}}
+        var showControls by remember(row.id){mutableStateOf(p.alwaysScrubber)}
+        var playing by remember(player){mutableStateOf(player.isPlaying)}
+        var failed by remember(player){mutableStateOf(false)}
+        var loading by remember(player){mutableStateOf(true)}
+        var position by remember(row.id){mutableLongStateOf(0)}
+        var duration by remember(row.id){mutableLongStateOf(0)}
+        val currentEnd by rememberUpdatedState(end)
+        val currentPrefs by rememberUpdatedState(p)
+        DisposableEffect(player){
+            val listener=object:Player.Listener{
+                override fun onIsPlayingChanged(isPlaying:Boolean){playing=isPlaying}
+                override fun onPlayerError(error:androidx.media3.common.PlaybackException){failed=true;loading=false}
+                override fun onPlaybackStateChanged(state:Int){
+                    loading=state==Player.STATE_BUFFERING
+                    if(state==Player.STATE_ENDED&&currentPrefs.autoAdvance)currentEnd()
+                }
+            }
+            player.addListener(listener)
+            onDispose{player.removeListener(listener);player.release()}
+        }
+        LaunchedEffect(player){while(true){position=player.currentPosition;duration=player.duration.coerceAtLeast(0);kotlinx.coroutines.delay(250)}}
+        LaunchedEffect(audio,p.loop,p.autoAdvance){player.volume=if(audio)1f else 0f;player.repeatMode=if(p.loop&&!p.autoAdvance)Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF}
+        Box(Modifier.fillMaxSize()){
+            AndroidView(factory={PlayerView(it).apply{useController=false;this.player=player;setOnClickListener{showControls=!showControls}}},modifier=Modifier.fillMaxSize(),update={it.player=player})
+            if(failed)Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.error_access));TextButton({retry++}){Text(stringResource(R.string.retry))}}
+            else if(loading)CircularProgressIndicator(Modifier.align(Alignment.Center))
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()){
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                    if(showControls||p.alwaysScrubber)SmallIcon(if(playing)Mark.PAUSE else Mark.PLAY,if(playing)R.string.pause else R.string.play){if(playing)player.pause()else player.play()}
+                    SmallIcon(if(audio)Mark.SOUND else Mark.MUTE,if(audio)R.string.mute else R.string.unmute){toggleAudio()}
+                }
+                if((showControls||p.alwaysScrubber)&&duration>0)Slider(value=(position.toFloat()/duration).coerceIn(0f,1f),onValueChange={player.seekTo((duration*it).toLong());position=(duration*it).toLong()})
+            }
+        }
+    }else{
+        var imageRetry by remember(row.id){mutableIntStateOf(0)}
+        var imageLoading by remember(row.id,imageRetry){mutableStateOf(true)}
+        val drawable by produceState<android.graphics.drawable.Drawable?>(null,row.uri,imageRetry){
+            value=withContext(Dispatchers.IO){try{
+                val source=android.graphics.ImageDecoder.createSource(context.contentResolver,Uri.parse(row.uri))
+                android.graphics.ImageDecoder.decodeDrawable(source){decoder,info,_->
+                    val max=maxOf(info.size.width,info.size.height)
+                    if(max>2560){val scale=2560f/max;decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1))}
+                }
+            }catch(_:Exception){null}}
+            imageLoading=false
+        }
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+            if(imageLoading)CircularProgressIndicator()
+            else drawable?.let{image->AndroidView(factory={android.widget.ImageView(it).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},modifier=Modifier.fillMaxSize(),update={view->view.setImageDrawable(image);if(image is android.graphics.drawable.AnimatedImageDrawable)image.start()})}?:Column(horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.error_access));TextButton({imageRetry++}){Text(stringResource(R.string.retry))}}
+        }
+    }
+}
+fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io.github.lgg.swipemymedia.data.AlbumRow>,order:AlbumOrder):List<MediaStoreLibrary.NativeAlbum>{
+    val pins=preferences.associateBy{it.id}
+    return albums.sortedWith(compareByDescending<MediaStoreLibrary.NativeAlbum>{pins[it.id]?.pinned==true}.thenByDescending{if(order==AlbumOrder.RECENT)pins[it.id]?.used?:0 else 0}.thenBy{it.title.lowercase()}.thenBy{it.path})
+}
+@Composable fun AlbumPicker(c:AppController,row:AssetRow,dismiss:()->Unit,select:(String)->Unit){
+    var filter by remember{mutableStateOf("")};var name by remember{mutableStateOf("")}
+    val pins=c.albumPrefs.associateBy{it.id}
+    val albums=orderedAlbums(c.nativeAlbums,c.albumPrefs,c.prefs.albumOrder).filter{it.title.contains(filter,true)||it.path.contains(filter,true)}
+    val root=if(row.media(c.prefs.systemFavorites).video)"Movies/" else "Pictures/"
+    AlertDialog(onDismissRequest=dismiss,title={Text(stringResource(R.string.album_picker))},text={
+        Column{
+            OutlinedTextField(filter,{filter=it},label={Text(stringResource(R.string.album_search))},singleLine=true)
+            LazyVerticalGrid(columns=GridCells.Adaptive(97.dp),modifier=Modifier.fillMaxWidth().heightIn(max=300.dp),verticalArrangement=Arrangement.spacedBy(6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items(albums,key={it.id}){album->
+                    Column(Modifier.fillMaxWidth().clickable{select(album.path)}.padding(4.dp)){
+                        Box(Modifier.height(84.dp).fillMaxWidth()){
+                            if(album.cover!=null)Thumbnail(album.cover,Modifier.fillMaxSize())else AppIcon(Mark.ALBUM,album.title,Modifier.align(Alignment.Center))
+                            Box(Modifier.align(Alignment.TopEnd)){SmallIcon(Mark.AWARD,if(pins[album.id]?.pinned==true)R.string.unpin_album else R.string.pin_album){c.pinAlbum(album.id)}}
+                        }
+                        Text(album.title,maxLines=2,style=MaterialTheme.typography.bodyMedium)
+                        Text(album.count.toString(),style=MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            OutlinedTextField(name,{name=it},label={Text(stringResource(R.string.directory_name))},singleLine=true)
+            TextButton(onClick={select(root+name.trim()+"/")},enabled=name.trim().isNotBlank()&&name.none{it=='/'||it=='\\'}&&!name.trim().startsWith(".")){Text(stringResource(R.string.new_album))}
+        }
+    },confirmButton={TextButton(dismiss){Text(stringResource(R.string.cancel))}})
+}
+@Composable fun FullscreenPreview(row:AssetRow,c:AppController,dismiss:()->Unit){
+    Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(10.dp)){
+            SmallIcon(Mark.BACK,R.string.back,click=dismiss)
+            Box(Modifier.fillMaxWidth().weight(1f)){MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio})}
+        }
+    }
+}
+@Composable fun SortedReview(c:AppController,catalog:Catalog,close:()->Unit){
+    var reset by remember{mutableStateOf<Set<String>?>(null)}
+    var preview by remember{mutableStateOf<AssetRow?>(null)}
+    val catalogIDs=catalog.assets.map{it.id}.toSet()
+    val rows=c.rows.filter{it.id in catalogIDs&&it.decision!=Decision.UNSORTED.name}
+    Column(Modifier.fillMaxSize().padding(12.dp)){
+        Row(verticalAlignment=Alignment.CenterVertically){SmallIcon(Mark.BACK,R.string.back,click=close);Text(catalog.title());Spacer(Modifier.weight(1f));TextButton({reset=catalogIDs}){Text(stringResource(R.string.reset_sorting))}}
+        LazyVerticalGrid(columns=GridCells.Adaptive(140.dp),modifier=Modifier.weight(1f)){
+            items(rows,key={it.id}){row->Column(Modifier.padding(6.dp)){Thumbnail(row,Modifier.fillMaxWidth().height(100.dp).clickable{preview=row});TextButton({reset=setOf(row.id)}){Text(stringResource(R.string.reset_item))}}}
+        }
+    }
+    if(reset!=null)AlertDialog(onDismissRequest={reset=null},text={Text(stringResource(R.string.sorting_reset_prompt))},confirmButton={TextButton({c.resetSorting(reset!!);reset=null}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({reset=null}){Text(stringResource(R.string.cancel))}})
+    preview?.let{row->FullscreenPreview(row,c){preview=null}}
+}
+
+@Composable fun TrashQueue(c:AppController,native:(PendingIntent)->Unit){
+    var confirm by remember{mutableStateOf(false)}
+    var clear by remember{mutableStateOf(false)}
+    var preview by remember{mutableStateOf<AssetRow?>(null)}
+    val rows=c.pending
+    var period by remember { mutableStateOf<String?>(null) }
+    val groups=rows.groupBy{it.created?.let{date->java.time.YearMonth.from(Instant.ofEpochMilli(date).atZone(ZoneId.systemDefault()))}}
+        .entries.sortedWith(compareByDescending<Map.Entry<java.time.YearMonth?,List<AssetRow>>>{it.key!=null}.thenByDescending{it.key})
+    Column(Modifier.fillMaxSize().padding(12.dp)){
+        if(rows.isEmpty())Text(stringResource(R.string.no_pending))
+        else{
+            val photos=rows.count{it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name}
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){Text(stringResource(R.string.story_photos,photos));Text(stringResource(R.string.story_videos,rows.size-photos))}
+                Text(if(rows.any{it.bytes==null})stringResource(R.string.partial_size,bytesText(rows.sumOf{it.bytes?:0})?:stringResource(R.string.unknown_size))else bytesText(rows.sumOf{it.bytes?:0})?:stringResource(R.string.unknown_size))
+                TextButton({clear=true}){Text(stringResource(R.string.clear_queue))}
+            }
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                item{FilterChip(selected=period==null,onClick={period=null},label={Text(stringResource(R.string.all))})}
+                items(groups){(date,_)->val key=date?.toString()?:"unknown";FilterChip(selected=period==key,onClick={period=key},label={Text(date?.format(DateTimeFormatter.ofPattern("LLLL yyyy"))?:stringResource(R.string.unknown_date))})}
+            }
+            LazyVerticalGrid(columns=GridCells.Adaptive(115.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                groups.filter{period==null||period==(it.key?.toString()?:"unknown")}.forEach{(date,groupRows)->
+                    item(span={GridItemSpan(maxLineSpan)}){Text(date?.format(DateTimeFormatter.ofPattern("LLLL yyyy"))?:stringResource(R.string.unknown_date),style=MaterialTheme.typography.titleSmall)}
+                    items(groupRows,key={it.id}){row->Box(Modifier.height(110.dp)){Thumbnail(row,Modifier.fillMaxSize().clickable(enabled=row.present){preview=row});if(!row.present)Text(stringResource(R.string.limited),Modifier.align(Alignment.BottomCenter),style=MaterialTheme.typography.labelSmall);Box(Modifier.align(Alignment.TopEnd)){SmallIcon(Mark.CLOSE,R.string.cancel_mark){c.cancelMark(row)}}}}
+                }
+            }
+            Button(onClick={confirm=true},enabled=!c.busy&&rows.any{it.present},modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.confirm_trash))}
+        }
+    }
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Column{Text(stringResource(R.string.trash_explanation));if(rows.count{it.present}>500)Text(stringResource(R.string.trash_batch,500,rows.count{it.present}))}},confirmButton={TextButton({confirm=false;c.prepareTrash(rows.filter{it.present}.take(500),native)}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({confirm=false}){Text(stringResource(R.string.cancel))}})
+    if(clear)AlertDialog(onDismissRequest={clear=false},text={Text(stringResource(R.string.clear_queue))},confirmButton={TextButton({clear=false;c.clearMarks()}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({clear=false}){Text(stringResource(R.string.cancel))}})
+    preview?.let{row->FullscreenPreview(row,c){preview=null}}
+}
+@Composable fun Statistics(c:AppController){
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
+        Metric(c.lifetime.count{it.sorted}.toString(),stringResource(R.string.sorted),Modifier.fillMaxWidth())
+        Metric(c.lifetime.count{it.trashed}.toString(),stringResource(R.string.sent_to_trash),Modifier.fillMaxWidth())
+        Row{Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name)}.toString(),stringResource(R.string.photos),Modifier.weight(1f));Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.VIDEO.name||it.kind==Kind.SCREEN_RECORDING.name)}.toString(),stringResource(R.string.videos),Modifier.weight(1f))}
+        Metric(bytesText(knownVolume(c.lifetime))?:stringResource(R.string.unknown_size),stringResource(R.string.volume),Modifier.fillMaxWidth())
+        Metric(c.lifetime.count{it.albumAssigned}.toString(),stringResource(R.string.album_count),Modifier.fillMaxWidth())
+        Metric(c.catalogCompletions.size.toString(),stringResource(R.string.completed_catalogs),Modifier.fillMaxWidth())
+        if(c.prefs.achievements)Metric(c.unlocked.size.toString(),stringResource(R.string.achievements),Modifier.fillMaxWidth())
+        Row{Metric(c.lifetime.count{it.sorted&&(it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name)}.toString(),stringResource(R.string.sorted_photos),Modifier.weight(1f));Metric(c.lifetime.count{it.sorted&&(it.kind==Kind.VIDEO.name||it.kind==Kind.SCREEN_RECORDING.name)}.toString(),stringResource(R.string.sorted_videos),Modifier.weight(1f))}
+    }
+}
+@Composable fun PracticeCard(c:AppController){
+    var action by remember{mutableStateOf<Action?>(null)}
+    Card(Modifier.fillMaxWidth().height(170.dp).pointerInput(c.prefs.bindings){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDragEnd={if(maxOf(abs(x),abs(y))>60f)action=c.prefs.bindings[if(abs(x)>abs(y)){if(x>0)Direction.RIGHT else Direction.LEFT}else{if(y>0)Direction.DOWN else Direction.UP}]} ){change,offset->change.consume();x+=offset.x;y+=offset.y}}){
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){action?.let{AppIcon(it.icon(),stringResource(it.label()),Modifier.size(44.dp),it.tint())};Text(action?.let{stringResource(it.label())}?:stringResource(R.string.practice_card))}}
+    }
+}
+@Composable fun Guide(c:AppController){
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        PracticeCard(c)
+        Text(stringResource(R.string.guide_copy))
+        Direction.entries.forEach{direction->val action=c.prefs.bindings.getValue(direction);Row(verticalAlignment=Alignment.CenterVertically){AppIcon(action.icon(),stringResource(action.label()));Spacer(Modifier.width(8.dp));Text(stringResource(when(direction){Direction.UP->R.string.up;Direction.DOWN->R.string.down;Direction.LEFT->R.string.left;Direction.RIGHT->R.string.right})+" · "+stringResource(action.label()))}}
+    }
+}
+@Composable fun Achievements(c:AppController){
+    LazyVerticalGrid(columns=GridCells.Adaptive(140.dp),modifier=Modifier.fillMaxSize().padding(12.dp)){
+        if(!c.prefs.achievements||c.unlocked.isEmpty())item{Text(stringResource(R.string.no_achievements))}
+        else items(c.unlocked.sortedWith(compareBy<String>{it.substringBefore(':')}.thenBy{it.substringAfter(':').toLongOrNull()?:0L}),key={it}){key->
+            val n=key.substringAfter(':').toLongOrNull()?:0L
+            val label=when(key.substringBefore(':')){"sorted"->R.string.sorted;"volume"->R.string.volume;"catalog"->R.string.completed_catalogs;else->R.string.library_complete}
+            val number=if(label==R.string.volume)bytesText(n)?:"" else java.text.NumberFormat.getIntegerInstance().format(n)
+            Card(Modifier.padding(6.dp)){Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){AppIcon(Mark.AWARD,stringResource(label));Metric(number,stringResource(label))}}
+        }
+    }
+}
