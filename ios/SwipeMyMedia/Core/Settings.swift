@@ -14,6 +14,14 @@ struct Preferences: Codable {
         case .navigation: bottomNavigation=Preferences().bottomNavigation;sections=Preferences().sections
         }
     }
+    mutating func setSection(_ section:Section,enabled:Bool){
+        if enabled{if !sections.contains(section){sections.append(section)}}
+        else if section != .home{sections.removeAll{$0==section}}
+    }
+    mutating func moveSection(_ section:Section,to target:Section){
+        guard section != target,let from=sections.firstIndex(of:section),let to=sections.firstIndex(of:target) else{return}
+        sections.remove(at:from);sections.insert(section,at:to)
+    }
     var theme = Theme.system
     var accent: UInt32 = 0x26B96A
     var eligibility = Eligibility()
@@ -33,6 +41,7 @@ struct Preferences: Codable {
     var filename = false
     var availability = true
     var actionButtons = false
+    var swipeActionLabels = true
     var quickAlbums = false
     var albumOrder = AlbumOrder.recent
     var systemFavorites = true
@@ -68,9 +77,15 @@ struct PreferenceStore {
     init(defaults:UserDefaults = .standard) { self.defaults=defaults }
     func read() throws -> Preferences {
         guard let data=defaults.data(forKey:"preferences") else { return Preferences() }
-        let preferences=try JSONDecoder().decode(Preferences.self,from:data)
+        let preferences=try Self.decode(data)
         guard preferences.valid else { throw CocoaError(.coderInvalidValue) }
         return preferences
+    }
+    static func decode(_ data:Data)throws->Preferences{
+        // Add only the new v1.0.2 field to existing preferences; preserve every saved value.
+        guard var object=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw CocoaError(.coderInvalidValue)}
+        if object["swipeActionLabels"]==nil{object["swipeActionLabels"]=true}
+        return try JSONDecoder().decode(Preferences.self,from:JSONSerialization.data(withJSONObject:object))
     }
     func write(_ p: Preferences) throws {
         guard p.valid else { throw CocoaError(.coderInvalidValue) }

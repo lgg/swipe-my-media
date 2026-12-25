@@ -9,6 +9,9 @@ import android.net.Uri
 import android.provider.MediaStore.MediaColumns as MC
 import android.provider.MediaStore
 import io.github.lgg.swipemymedia.core.Kind
+import io.github.lgg.swipemymedia.core.MediaDates
+import io.github.lgg.swipemymedia.core.DateSource
+import io.github.lgg.swipemymedia.core.ResolvedDate
 import io.github.lgg.swipemymedia.data.AssetRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -26,13 +29,14 @@ class MediaStoreLibrary(private val context: Context) {
     private fun isVideo(type: Int) = type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
 
     fun volumeAvailable(volume:String)=volume in MediaStore.getExternalVolumeNames(context)
-    suspend fun enumerate(source: Source,onDiscovered:suspend (Int)->Unit={}, onBatch: suspend (List<AssetRow>, Int) -> Unit): Int = withContext(Dispatchers.IO) {
+    suspend fun enumerate(source: Source,known:Map<String,AssetRow> = emptyMap(),onDiscovered:suspend (Int)->Unit={}, onBatch: suspend (List<AssetRow>, Int) -> Unit): Int = withContext(Dispatchers.IO) {
         var processed=0
         val projection = arrayOf(MC._ID, MC.RELATIVE_PATH, MC.DISPLAY_NAME, MC.MIME_TYPE, MC.DATE_TAKEN, MC.DATE_ADDED,
-            MC.SIZE, MC.GENERATION_MODIFIED, MC.IS_FAVORITE, MediaStore.Files.FileColumns.MEDIA_TYPE)
+            MC.SIZE, MC.GENERATION_MODIFIED, MC.IS_FAVORITE, MediaStore.Files.FileColumns.MEDIA_TYPE, MC.DATE_MODIFIED)
         val volumes=MediaStore.getExternalVolumeNames(context).filter { source.volume==null||it==source.volume }.sorted()
         require(volumes.isNotEmpty()) { "Selected media volume is unavailable" }
         var discovered=0
+        val now=System.currentTimeMillis()
         for (volume in volumes) {
             val uri = MediaStore.Files.getContentUri(volume)
             // Escape the LIKE wildcard metacharacters, including a literal backslash.
@@ -62,9 +66,16 @@ class MediaStoreLibrary(private val context: Context) {
                         else -> Kind.PHOTO
                     }
                     val itemUri=ContentUris.withAppendedId(if(video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume),id)
-                    batch.add(AssetRow("$volume:$id:${number(5) ?: 0}",itemUri.toString(),path,name,it.getString(3) ?: "",
-                        kind.name,number(4)?.takeIf{ n->n>0 },number(5)?.takeIf{ n->n>0 },number(6)?.takeIf{ n->n>=0 },
-                        number(7),nativeFavorite=(number(8)==1L)))
+                    val identity="$volume:$id:${number(5) ?: 0}"
+                    val mime=it.getString(3) ?: ""
+                    val revision=number(7)
+                    val prior=known[identity]
+                    val date=if(prior!=null&&revision!=null&&prior.revised==revision&&prior.dateSource!=DateSource.LEGACY.name){
+                        ResolvedDate(prior.created,DateSource.valueOf(prior.dateSource))
+                    }else MediaDates.resolve(number(4),number(5),number(10),now){embeddedDate(itemUri,video,mime)}
+                    batch.add(AssetRow(identity,itemUri.toString(),path,name,mime,
+                        kind.name,date.millis,number(5)?.takeIf{ n->n>0 },number(6)?.takeIf{ n->n>=0 },
+                        revision,nativeFavorite=(number(8)==1L),dateSource=date.source.name))
                     processed++
                     if(batch.size==256) { onBatch(batch.toList(),processed); batch.clear() }
                 }
@@ -73,6 +84,20 @@ class MediaStoreLibrary(private val context: Context) {
         }
         processed
     }
+
+    private fun embeddedDate(uri:Uri,video:Boolean,mime:String):Long?=try{
+        if(video){
+            val retriever=android.media.MediaMetadataRetriever()
+            try{retriever.setDataSource(context,uri);MediaDates.video(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE))}
+            finally{retriever.release()}
+        }else if(mime in setOf("image/jpeg","image/heic","image/heif","image/png","image/webp","image/tiff")){
+            resolver.openInputStream(uri)?.use{stream->
+                val exif=android.media.ExifInterface(stream)
+                MediaDates.exif(exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL),
+                    exif.getAttribute("OffsetTimeOriginal"),java.time.ZoneId.systemDefault())
+            }
+        }else null
+    }catch(_:Exception){null}
 
     data class NativeAlbum(val volume:String,val path:String,val cover:AssetRow?,val count:Int){
         val id get()=volume+":"+path

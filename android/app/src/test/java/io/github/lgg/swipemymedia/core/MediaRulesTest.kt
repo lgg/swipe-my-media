@@ -130,4 +130,34 @@ class MediaRulesTest {
             assertTrue(before.map{it.id}.toSet().all{key->after.any{it.id==key}})
         }
     }
+    @Test fun resolvesDatesWithHonestProvenance(){
+        val now=java.time.Instant.parse("2026-12-26T00:00:00Z").toEpochMilli()
+        val capture=java.time.Instant.parse("2025-01-02T03:04:05Z").toEpochMilli()
+        val imported=capture/1000+100
+        assertEquals(ResolvedDate(capture,DateSource.CAPTURE),MediaDates.resolve(capture,imported,imported,now){error("No embedded read for a valid capture")})
+        assertEquals(ResolvedDate(capture,DateSource.EMBEDDED),MediaDates.resolve(0,imported,null,now){capture})
+        assertEquals(ResolvedDate(imported*1000,DateSource.ADDED),MediaDates.resolve(null,imported,null,now){null})
+        assertEquals(ResolvedDate(imported*1000,DateSource.MODIFIED),MediaDates.resolve(now+999_999_999,null,imported,now){null})
+        assertEquals(ResolvedDate(null,DateSource.UNKNOWN),MediaDates.resolve(0,0,Long.MAX_VALUE,now){null})
+        assertEquals(capture,MediaDates.exif("2025:01:02 06:04:05","+03:00",java.time.ZoneOffset.UTC))
+        assertNull(MediaDates.exif("2025:02:30 06:04:05",null,java.time.ZoneOffset.UTC))
+        assertEquals(capture,MediaDates.video("20250102T030405.000Z"))
+    }
+    @Test fun chainedSeriesAndExtremeDates(){
+        val records=(0 until 7000).map{Candidate(it.toString(),10,Kind.PHOTO,it.toLong()*10_000,1,false)}
+        val hashes=records.associate{it.id to 0L}
+        assertEquals(7000,AnalysisRules.eligibleSeriesCandidates(records).size)
+        assertEquals(7000,AnalysisRules.series(records,hashes).single().size)
+        val extremes=listOf(Candidate("min",1,Kind.PHOTO,Long.MIN_VALUE,1,false),Candidate("max",1,Kind.PHOTO,Long.MAX_VALUE,1,false))
+        assertTrue(AnalysisRules.eligibleSeriesCandidates(extremes).isEmpty())
+        assertTrue(AnalysisRules.series(extremes,mapOf("min" to 0L,"max" to 0L)).isEmpty())
+    }
+    @Test fun navigationUsesEnabledListAndRetainsHome(){
+        val original=Preferences(sections=listOf(Section.HOME,Section.GUIDE,Section.SETTINGS))
+        val moved=original.moveSection(Section.SETTINGS,Section.HOME)
+        assertEquals(listOf(Section.SETTINGS,Section.HOME,Section.GUIDE),moved.sections)
+        assertEquals(moved,moved.setSection(Section.HOME,false))
+        assertEquals(moved,moved.setSection(Section.GUIDE,false).setSection(Section.GUIDE,true))
+        assertTrue(moved.swipeActionLabels)
+    }
 }

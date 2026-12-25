@@ -319,21 +319,27 @@ fun bytesText(value:Long?):String?=value?.let{
             }
         }else{
             if(c.prefs.creationDate||c.prefs.fileSize)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterHorizontally)){
-                if(c.prefs.creationDate)Text(if(row.created!=null)dateTimeText(row.created,c.prefs) else stringResource(R.string.unknown_date),style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f,fill=false))
+                if(c.prefs.creationDate)Text(if(row.created!=null){
+                    val date=dateTimeText(row.created,c.prefs)
+                    when(row.dateSource){DateSource.ADDED.name->stringResource(R.string.date_added_value,date);DateSource.MODIFIED.name->stringResource(R.string.date_modified_value,date);else->date}
+                } else stringResource(R.string.unknown_date),style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f,fill=false))
                 if(c.prefs.fileSize)Text(bytesText(row.bytes)?:stringResource(R.string.unknown_size),style=MaterialTheme.typography.bodySmall)
             }
             if(c.prefs.filename)Text(row.name.ifBlank{stringResource(R.string.unknown_filename)},style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             var dx by remember(row.id){mutableFloatStateOf(0f)};var dy by remember(row.id){mutableFloatStateOf(0f)}
             var zoom by remember(row.id){mutableFloatStateOf(1f)};var pan by remember(row.id){mutableStateOf(Offset.Zero)}
             val animatedX by animateFloatAsState(dx,label="x");val animatedY by animateFloatAsState(dy,label="y")
-            fun direction()=if(abs(dx)>abs(dy)){if(dx>0)Direction.RIGHT else Direction.LEFT}else{if(dy>0)Direction.DOWN else Direction.UP}
+            fun direction()=if(abs(dx)>=abs(dy)){if(dx>0)Direction.RIGHT else Direction.LEFT}else{if(dy>0)Direction.DOWN else Direction.UP}
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 Box(Modifier.fillMaxSize().semantics{customActions=Action.entries.filter{it!=Action.NONE}.map{action->CustomAccessibilityAction(context.getString(action.label())){perform(action);true}}}
                     .pointerInput(row.id){detectTapGestures(onDoubleTap={zoom=if(zoom>1f)1f else 2f;if(zoom==1f)pan=Offset.Zero})}
                     .pointerInput(row.id,c.prefs.bindings,c.prefs.sensitivity){
                         awaitEachGesture{
+                            dx=0f;dy=0f
+                            try{
                             awaitFirstDown(requireUnconsumed=false)
                             var multiple=false
+                            var interrupted=false
                             var pressed=true
                             while(pressed){
                                 val event=awaitPointerEvent()
@@ -348,18 +354,20 @@ fun bytesText(value:Long?):String?=value?.let{
                                     val motion=event.changes.firstOrNull()?.positionChange()?:Offset.Zero
                                     dx+=motion.x;dy+=motion.y
                                     if(abs(dx)+abs(dy)>12f)event.changes.forEach{it.consume()}
+                                }else if(event.changes.any{it.isConsumed}){
+                                    interrupted=true;dx=0f;dy=0f
                                 }
                             }
-                            if(!multiple&&zoom<=1f){
+                            if(!interrupted&&!multiple&&zoom<=1f){
                                 val limit=(if(abs(dx)>=abs(dy))size.width else size.height)*when(c.prefs.sensitivity){Sensitivity.EASY->0.13f;Sensitivity.STANDARD->0.22f;Sensitivity.STRICT->0.33f}
                                 if(maxOf(abs(dx),abs(dy))>=limit)perform(c.prefs.bindings.getValue(direction()))
                             }
-                            dx=0f;dy=0f
+                            }finally{dx=0f;dy=0f}
                         }
                     }.graphicsLayer{translationX=animatedX+pan.x;translationY=animatedY+pan.y;rotationZ=animatedX/50f;scaleX=zoom;scaleY=zoom}){
                     MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio}){if(c.prefs.autoAdvance)c.localAction(Action.SKIP)}
                 }
-                if(abs(dx)+abs(dy)>18){val action=c.prefs.bindings.getValue(direction());AppIcon(action.icon(),stringResource(action.label()),Modifier.align(Alignment.TopCenter).padding(16.dp).size(54.dp),action.tint())}
+                if(abs(dx)+abs(dy)>18){val action=c.prefs.bindings.getValue(direction());SwipeFeedback(action,c.prefs.swipeActionLabels,Modifier.align(Alignment.TopCenter).padding(12.dp))}
             }
             if(c.prefs.quickAlbums){
                 LaunchedEffect(row.id){c.loadAlbums()}
@@ -500,8 +508,8 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
             Row(verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){Text(stringResource(R.string.story_photos,photos));Text(stringResource(R.string.story_videos,rows.size-photos))}
                 Text(if(rows.any{it.bytes==null})stringResource(R.string.partial_size,bytesText(rows.sumOf{it.bytes?:0})?:stringResource(R.string.unknown_size))else bytesText(rows.sumOf{it.bytes?:0})?:stringResource(R.string.unknown_size))
-                TextButton({clear=true}){Text(stringResource(R.string.clear_queue))}
-            }
+                            }
+            OutlinedButton({clear=true},enabled=!c.busy,modifier=Modifier.align(Alignment.End)){Text(stringResource(R.string.clear_queue))}
             LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 item{FilterChip(selected=period==null,onClick={period=null},label={Text(stringResource(R.string.all))})}
                 items(groups){(date,_)->val key=date?.toString()?:"unknown";FilterChip(selected=period==key,onClick={period=key},label={Text(date?.format(DateTimeFormatter.ofPattern("LLLL yyyy"))?:stringResource(R.string.unknown_date))})}
@@ -512,10 +520,11 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
                     items(groupRows,key={it.id}){row->Box(Modifier.height(110.dp)){Thumbnail(row,Modifier.fillMaxSize().clickable(enabled=row.present){preview=row});if(!row.present)Text(stringResource(R.string.limited),Modifier.align(Alignment.BottomCenter),style=MaterialTheme.typography.labelSmall);Box(Modifier.align(Alignment.TopEnd)){SmallIcon(Mark.CLOSE,R.string.cancel_mark){c.cancelMark(row)}}}}
                 }
             }
-            Button(onClick={confirm=true},enabled=!c.busy&&rows.any{it.present},modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.confirm_trash))}
+            Button(onClick={confirm=true},enabled=!c.busy&&rows.any{it.present},modifier=Modifier.fillMaxWidth(),
+                colors=ButtonDefaults.buttonColors(containerColor=Color(0xffB3261E),contentColor=Color.White)){Text(stringResource(R.string.confirm_trash),textAlign=androidx.compose.ui.text.style.TextAlign.Center)}
         }
     }
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Column{Text(stringResource(R.string.trash_explanation));if(rows.count{it.present}>500)Text(stringResource(R.string.trash_batch,500,rows.count{it.present}))}},confirmButton={TextButton({confirm=false;c.prepareTrash(rows.filter{it.present}.take(500),native)}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({confirm=false}){Text(stringResource(R.string.cancel))}})
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Column{Text(stringResource(R.string.trash_explanation));if(rows.count{it.present}>500)Text(stringResource(R.string.trash_batch,500,rows.count{it.present}))}},confirmButton={TextButton({confirm=false;c.prepareTrash(rows.filter{it.present}.take(500),native)},colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error)){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({confirm=false}){Text(stringResource(R.string.cancel))}})
     if(clear)AlertDialog(onDismissRequest={clear=false},text={Text(stringResource(R.string.clear_queue))},confirmButton={TextButton({clear=false;c.clearMarks()}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({clear=false}){Text(stringResource(R.string.cancel))}})
     preview?.let{row->FullscreenPreview(row,c){preview=null}}
 }
@@ -533,9 +542,16 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
 }
 @Composable fun PracticeCard(c:AppController){
     var direction by remember{mutableStateOf<Direction?>(null)}
-    val action=direction?.let{c.prefs.bindings[it]}
-    Card(Modifier.fillMaxWidth().height(170.dp).pointerInput(Unit){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDragEnd={if(maxOf(abs(x),abs(y))>60f)direction=if(abs(x)>abs(y)){if(x>0)Direction.RIGHT else Direction.LEFT}else{if(y>0)Direction.DOWN else Direction.UP}} ){change,offset->change.consume();x+=offset.x;y+=offset.y}}){
-        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){action?.let{AppIcon(it.icon(),stringResource(it.label()),Modifier.size(44.dp),it.tint())};Text(action?.let{stringResource(it.label())}?:stringResource(R.string.practice_card))}}
+    var preview by remember{mutableStateOf<Direction?>(null)}
+    val action=(preview?:direction)?.let{c.prefs.bindings[it]}
+    Card(Modifier.fillMaxWidth().height(170.dp).pointerInput(Unit){
+        var x=0f;var y=0f
+        fun mapped()=if(abs(x)>=abs(y)){if(x>0)Direction.RIGHT else Direction.LEFT}else{if(y>0)Direction.DOWN else Direction.UP}
+        detectDragGestures(onDragStart={x=0f;y=0f;preview=null},onDragEnd={if(maxOf(abs(x),abs(y))>60f)direction=mapped();preview=null},onDragCancel={preview=null}){change,offset->
+            change.consume();x+=offset.x;y+=offset.y;preview=if(maxOf(abs(x),abs(y))>18f)mapped()else null
+        }
+    }){
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){if(action!=null)SwipeFeedback(action,c.prefs.swipeActionLabels)else Text(stringResource(R.string.practice_card))}
     }
 }
 @Composable fun Guide(c:AppController){
@@ -553,6 +569,17 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
             val label=when(key.substringBefore(':')){"sorted"->R.string.sorted;"volume"->R.string.volume;"catalog"->R.string.completed_catalogs;else->R.string.library_complete}
             val number=if(label==R.string.volume)bytesText(n)?:"" else java.text.NumberFormat.getIntegerInstance().format(n)
             Card(Modifier.padding(6.dp)){Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){AppIcon(Mark.AWARD,stringResource(label));Metric(number,stringResource(label))}}
+        }
+    }
+}
+
+@Composable private fun SwipeFeedback(action:Action,showLabel:Boolean,modifier:Modifier=Modifier){
+    val label=stringResource(action.label())
+    Surface(color=Color(0xff18181b),contentColor=Color(0xffe7e7e7),shape=RoundedCornerShape(14.dp),
+        modifier=modifier.widthIn(max=300.dp)){
+        Column(Modifier.padding(horizontal=16.dp,vertical=10.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            AppIcon(action.icon(),label,Modifier.size(40.dp),action.tint())
+            if(showLabel)Text(label,style=MaterialTheme.typography.labelLarge,textAlign=androidx.compose.ui.text.style.TextAlign.Center,modifier=Modifier.padding(top=6.dp))
         }
     }
 }

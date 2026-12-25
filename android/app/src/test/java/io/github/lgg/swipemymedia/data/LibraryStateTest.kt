@@ -156,4 +156,31 @@ class LibraryStateTest {
         assertEquals(Decision.PENDING.name,state.dao.asset(original.id)?.decision)
         assertFalse(state.dao.latestHistory()!!.invalidated)
     }
+    @Test fun dateRepairPreservesStateAndHistory()=runBlocking{
+        val old=row().copy(created=null)
+        state.reconcile(listOf(old))
+        state.commit(old.id,Action.TRASH,"session")
+        val fixed=old.copy(created=1735164000000L,dateSource=DateSource.ADDED.name)
+        assertEquals(1,state.reconcile(listOf(fixed)))
+        assertEquals(0,state.reconcile(listOf(fixed)))
+        val saved=requireNotNull(state.dao.asset(old.id))
+        assertEquals(fixed.created,saved.created)
+        assertEquals(DateSource.ADDED.name,saved.dateSource)
+        assertEquals(Decision.PENDING.name,saved.decision)
+        assertEquals(1,state.dao.allPending().size)
+        assertNotNull(state.dao.latestHistory())
+    }
+    @Test fun actionLabelPreferenceMigrationDoesNotResetOldValues(){
+        val context=ApplicationProvider.getApplicationContext<Context>()
+        val store=PreferenceStore(context)
+        val original=Preferences(theme=Theme.AMOLED,notificationMinute=555,sections=listOf(Section.HOME,Section.GUIDE))
+        store.write(original)
+        val prefs=context.getSharedPreferences("settings",Context.MODE_PRIVATE)
+        val json=org.json.JSONObject(prefs.getString("preferences",null)!!)
+        json.remove("swipeActionLabels")
+        assertTrue(prefs.edit().putString("preferences",json.toString()).commit())
+        assertEquals(original,store.read())
+        store.write(original.copy(swipeActionLabels=false))
+        assertFalse(store.read().swipeActionLabels)
+    }
 }

@@ -11,7 +11,7 @@ on:
       tag:
         description: Stable version tag
         required: true
-        default: v1.0.1
+        default: v1.0.2
 permissions:
   contents: write
   actions: read
@@ -185,11 +185,11 @@ jobs:
           VERIFIED_SHA: ${{ needs.promote.outputs.verified_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $branch = 'refs/heads/fix/v1.0.1'
-          $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/heads/fix/v1.0.1" | ConvertFrom-Json
+          $branch = 'refs/heads/fix/v1.0.2'
+          $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/heads/fix/v1.0.2" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $match = @($refs | Where-Object { $_.ref -eq $branch })
           if ($match.Count -eq 0) { exit 0 }
           if ($match[0].object.sha -ne $env:VERIFIED_SHA) { throw 'Branch changed; refusing to delete unverified work' }
-          gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/heads/fix/v1.0.1"
+          gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/heads/fix/v1.0.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

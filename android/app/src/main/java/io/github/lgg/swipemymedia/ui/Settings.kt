@@ -18,6 +18,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.text.style.TextDecoration
 import android.content.Intent
 import android.net.Uri
 import io.github.lgg.swipemymedia.*
@@ -67,25 +73,15 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))}
     }}
     toggle(R.string.recursive,R.string.general,p.recursive){a,b->a.copy(recursive=b)}
-    add(R.string.date_format,R.string.general){Column{Choice(stringResource(R.string.date_format),listOf("automatic","yyyy-MM-dd","dd.MM.yyyy","MM/dd/yyyy","dd/MM/yyyy","yyyy/MM/dd"),p.dateFormat,{if(it=="automatic")stringResource(R.string.automatic)else it}){c.settings{a->a.copy(dateFormat=it)}};Text(dateTimeText(System.currentTimeMillis(),p),style=MaterialTheme.typography.bodySmall)}}
-    add(R.string.time_format,R.string.general){Column{Choice(stringResource(R.string.time_format),listOf("automatic","12","24"),p.timeFormat,{if(it=="automatic")stringResource(R.string.automatic)else it}){c.settings{a->a.copy(timeFormat=it)}};Text(dateTimeText(System.currentTimeMillis(),p),style=MaterialTheme.typography.bodySmall)}}
-    add(R.string.language,R.string.general){Text(stringResource(R.string.language_english))}
+    add(R.string.date_format,R.string.general){FormatChoice(c,true)}
+    add(R.string.time_format,R.string.general){FormatChoice(c,false)}
+    add(R.string.language,R.string.general){LockedLanguage()}
     add(R.string.theme,R.string.appearance){Choice(stringResource(R.string.theme),Theme.entries,p.theme,{stringResource(when(it){Theme.SYSTEM->R.string.system;Theme.LIGHT->R.string.light;Theme.AMOLED->R.string.amoled})}){c.settings{a->a.copy(theme=it)}}}
     add(R.string.accent,R.string.appearance){
         Column{Text(stringResource(R.string.accent));AccentPalette(c)}
     }
     toggle(R.string.bottom_nav,R.string.appearance,p.bottomNavigation){a,b->a.copy(bottomNavigation=b)}
-    add(R.string.navigation,R.string.appearance){
-        Column{Section.entries.forEach{section->
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Checkbox(section in p.sections,{enabled->c.settings{a->a.copy(sections=if(enabled)(a.sections+section).distinct()else a.sections-section)}},enabled=section!=Section.HOME)
-                Text(stringResource(section.label()),Modifier.weight(1f))
-                if(section in p.sections && p.sections.indexOf(section)>0)TextButton({
-                    c.settings{a->val s=a.sections.toMutableList();val i=s.indexOf(section);s[i]=s[i-1];s[i-1]=section;a.copy(sections=s)}
-                }){Text(stringResource(R.string.up))}
-            }
-        }}
-    }
+    add(R.string.navigation,R.string.appearance){NavigationChoices(c)}
     val directions=listOf(Direction.UP to R.string.up,Direction.DOWN to R.string.down,Direction.LEFT to R.string.left,Direction.RIGHT to R.string.right)
     directions.forEach{(direction,id)->add(id,R.string.sorting){Choice(stringResource(id),Action.entries,p.bindings.getValue(direction),{stringResource(it.label())}){action->c.settings{a->a.copy(bindings=a.bindings+(direction to action))}}}}
     add(R.string.sensitivity,R.string.sorting){Choice(stringResource(R.string.sensitivity),Sensitivity.entries,p.sensitivity,{stringResource(when(it){Sensitivity.EASY->R.string.easy;Sensitivity.STANDARD->R.string.standard;Sensitivity.STRICT->R.string.strict})}){c.settings{a->a.copy(sensitivity=it)}}}
@@ -100,6 +96,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     toggle(R.string.include_recordings,R.string.sorting,p.includeRecordings){a,b->a.copy(includeRecordings=b)}
     toggle(R.string.hide_completed,R.string.sorting,p.hideCompleted){a,b->a.copy(hideCompleted=b)}
     toggle(R.string.action_buttons,R.string.sorting,p.actionButtons){a,b->a.copy(actionButtons=b)}
+    toggle(R.string.swipe_action_labels,R.string.sorting,p.swipeActionLabels){a,b->a.copy(swipeActionLabels=b)}
     toggle(R.string.haptics,R.string.sorting,p.haptics){a,b->a.copy(haptics=b)}
     toggle(R.string.show_progress,R.string.playback,p.progress){a,b->a.copy(progress=b)}
     toggle(R.string.show_date,R.string.playback,p.creationDate){a,b->a.copy(creationDate=b)}
@@ -108,8 +105,14 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     toggle(R.string.autoplay,R.string.playback,p.autoplay){a,b->a.copy(autoplay=b)}
     toggle(R.string.audio,R.string.playback,p.audio){a,b->a.copy(audio=b)}
     toggle(R.string.loop,R.string.playback,p.loop){a,b->a.copy(loop=b)}
-    toggle(R.string.always_scrubber,R.string.playback,p.alwaysScrubber){a,b->a.copy(alwaysScrubber=b)}
-    toggle(R.string.auto_advance,R.string.playback,p.autoAdvance){a,b->a.copy(autoAdvance=b)}
+    add(R.string.always_scrubber,R.string.playback){Column{
+        Toggle(R.string.always_scrubber,p.alwaysScrubber){value->c.settings{it.copy(alwaysScrubber=value)}}
+        Text(stringResource(R.string.scrubber_explanation),style=MaterialTheme.typography.bodySmall)
+    }}
+    add(R.string.auto_advance,R.string.playback){Column{
+        Toggle(R.string.auto_advance,p.autoAdvance){value->c.settings{it.copy(autoAdvance=value)}}
+        Text(stringResource(R.string.auto_advance_explanation),style=MaterialTheme.typography.bodySmall)
+    }}
     toggle(R.string.quick_albums,R.string.album_favorites,p.quickAlbums){a,b->a.copy(quickAlbums=b)}
     toggle(R.string.system_favorites,R.string.album_favorites,p.systemFavorites){a,b->a.copy(systemFavorites=b)}
     toggle(R.string.favorite_counts,R.string.album_favorites,p.favoriteCounts){a,b->a.copy(favoriteCounts=b)}
@@ -124,9 +127,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     }}
     add(R.string.notification_threshold,R.string.notifications){NumberField(R.string.notification_threshold,p.notificationThreshold,min=0){v->c.settings{it.copy(notificationThreshold=v)}}}
     add(R.string.frequency,R.string.notifications){NumberField(R.string.frequency,p.notificationFrequencyDays,max=365){v->c.settings{it.copy(notificationFrequencyDays=v)}}}
-    add(R.string.preferred_time,R.string.notifications){OutlinedButton({
-        android.app.TimePickerDialog(context,{_,h,m->c.settings{it.copy(notificationMinute=h*60+m)}},p.notificationMinute/60,p.notificationMinute%60,when(p.timeFormat){"24"->true;"12"->false;else->android.text.format.DateFormat.is24HourFormat(context)}).show()
-    }){Text(stringResource(R.string.preferred_time)+" "+String.format(java.util.Locale.getDefault(),"%02d:%02d",p.notificationMinute/60,p.notificationMinute%60))}}
+    add(R.string.preferred_time,R.string.notifications){ReminderTime(c)}
     add(R.string.approximate,R.string.notifications){Text(stringResource(R.string.approximate),style=MaterialTheme.typography.bodySmall)}
     if(c.storyOffers>0)toggle(R.string.story_offer,R.string.achievements,p.stories){a,b->a.copy(stories=b)}
     add(R.string.wizard,R.string.help_data){OutlinedButton(wizard){Text(stringResource(R.string.wizard))}}
@@ -134,10 +135,12 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     add(R.string.reset_navigation,R.string.help_data){OutlinedButton({resetTarget=PreferenceReset.NAVIGATION}){Text(stringResource(R.string.reset_navigation))}}
     add(R.string.reset_sorting,R.string.help_data){OutlinedButton({confirmSorting=true}){Text(stringResource(R.string.reset_sorting))}}
     add(R.string.reset_settings,R.string.help_data){OutlinedButton({confirmReset=true}){Text(stringResource(R.string.reset_settings))}}
-    add(R.string.about,R.string.help_data){Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.fillMaxWidth()){
+    add(R.string.about,R.string.help_data){Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp),modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){
         Image(androidx.compose.ui.res.painterResource(R.drawable.app_icon),stringResource(R.string.app_name),Modifier.size(72.dp))
-        Text(stringResource(R.string.app_name)+" "+io.github.lgg.swipemymedia.BuildConfig.VERSION_NAME)
-        Text(stringResource(R.string.created_by));TextButton({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg/swipe-my-media")))}){Text(stringResource(R.string.star))}
+        Text(stringResource(R.string.app_name)+" "+io.github.lgg.swipemymedia.BuildConfig.VERSION_NAME,style=MaterialTheme.typography.titleMedium)
+        Button({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/f_contact_bot")))}){Text(stringResource(R.string.send_feedback))}
+        Row(verticalAlignment=Alignment.CenterVertically){Text(stringResource(R.string.created_by_prefix)+" ");Text("lgg",modifier=Modifier.clickable(role=Role.Button){context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg")))}.padding(vertical=12.dp),textDecoration=TextDecoration.Underline,color=MaterialTheme.colorScheme.primary)}
+        OutlinedButton({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg/swipe-my-media")))}){Text(stringResource(R.string.star))}
     }}
     Column(Modifier.fillMaxSize().padding(12.dp)){
         OutlinedTextField(search,{search=it},label={Text(stringResource(R.string.search_settings))},modifier=Modifier.fillMaxWidth(),singleLine=true)
@@ -198,12 +201,18 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                 Text(stringResource(descriptions[step]),style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(bottom=8.dp))
                 when(step){
                     0->{
-                        Text(stringResource(R.string.language_english))
+                        LockedLanguage()
                         Choice(stringResource(R.string.theme),Theme.entries,p.theme,{stringResource(when(it){Theme.SYSTEM->R.string.system;Theme.LIGHT->R.string.light;Theme.AMOLED->R.string.amoled})}){c.settings{a->a.copy(theme=it)}}
                         Text(stringResource(R.string.accent));AccentPalette(c)
+                        FormatChoice(c,true);FormatChoice(c,false)
+                        Toggle(R.string.bottom_nav,p.bottomNavigation){c.settings{a->a.copy(bottomNavigation=it)}}
+                        NavigationChoices(c)
                     }
                     1->{Button(requestAccess){Text(stringResource(R.string.grant_access))};Text(stringResource(R.string.wizard_source,p.source));OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))};Toggle(R.string.recursive,p.recursive){c.settings{a->a.copy(recursive=it)}}}
-                    2->{Direction.entries.forEach{direction->Choice(stringResource(when(direction){Direction.UP->R.string.up;Direction.DOWN->R.string.down;Direction.LEFT->R.string.left;Direction.RIGHT->R.string.right}),Action.entries,p.bindings.getValue(direction),{stringResource(it.label())}){action->c.settings{a->a.copy(bindings=a.bindings+(direction to action))}}};Text(stringResource(R.string.wizard_demo),style=MaterialTheme.typography.bodyMedium);PracticeCard(c)}
+                    2->{Direction.entries.forEach{direction->Choice(stringResource(when(direction){Direction.UP->R.string.up;Direction.DOWN->R.string.down;Direction.LEFT->R.string.left;Direction.RIGHT->R.string.right}),Action.entries,p.bindings.getValue(direction),{stringResource(it.label())}){action->c.settings{a->a.copy(bindings=a.bindings+(direction to action))}}};Choice(stringResource(R.string.sensitivity),Sensitivity.entries,p.sensitivity,{stringResource(when(it){Sensitivity.EASY->R.string.easy;Sensitivity.STANDARD->R.string.standard;Sensitivity.STRICT->R.string.strict})}){v->c.settings{it.copy(sensitivity=v)}}
+                        Toggle(R.string.swipe_action_labels,p.swipeActionLabels){c.settings{a->a.copy(swipeActionLabels=it)}}
+                        Toggle(R.string.action_buttons,p.actionButtons){c.settings{a->a.copy(actionButtons=it)}}
+                        Text(stringResource(R.string.wizard_demo),style=MaterialTheme.typography.bodyMedium);PracticeCard(c)}
                     3->{
                         Choice(stringResource(R.string.mode),Mode.entries,p.mode,{stringResource(it.label())}){c.settings{a->a.copy(mode=it)}}
                         if(p.mode==Mode.BATCH)NumberField(R.string.batch_size,p.batchSize){value->c.settings{it.copy(batchSize=value)}}
@@ -212,8 +221,12 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                         Toggle(R.string.include_videos,p.includeVideos){c.settings{a->a.copy(includeVideos=it)}}
                         Toggle(R.string.include_screenshots,p.includeScreenshots){c.settings{a->a.copy(includeScreenshots=it)}}
                         Toggle(R.string.include_recordings,p.includeRecordings){c.settings{a->a.copy(includeRecordings=it)}}
+                        Choice(stringResource(R.string.catalog_layout),listOf(true,false),p.grid,{stringResource(if(it)R.string.grid else R.string.list)}){v->c.settings{it.copy(grid=v)}}
+                        Toggle(R.string.hide_completed,p.hideCompleted){c.settings{a->a.copy(hideCompleted=it)}}
+                        NumberField(R.string.shuffle_count,p.shuffleLimitCount,min=0){v->c.settings{it.copy(shuffleLimitCount=v)}}
+                        NumberField(R.string.shuffle_minutes,p.shuffleLimitMinutes,min=0,max=1440){v->c.settings{it.copy(shuffleLimitMinutes=v)}}
                     }
-                    4->{Toggle(R.string.system_favorites,p.systemFavorites){c.settings{a->a.copy(systemFavorites=it)}};Toggle(R.string.favorite_counts,p.favoriteCounts){c.settings{a->a.copy(favoriteCounts=it)}};Toggle(R.string.quick_albums,p.quickAlbums){c.settings{a->a.copy(quickAlbums=it)}}}
+                    4->{Toggle(R.string.system_favorites,p.systemFavorites){c.settings{a->a.copy(systemFavorites=it)}};Toggle(R.string.favorite_counts,p.favoriteCounts){c.settings{a->a.copy(favoriteCounts=it)}};Toggle(R.string.quick_albums,p.quickAlbums){c.settings{a->a.copy(quickAlbums=it)}};Choice(stringResource(R.string.album_order),AlbumOrder.entries,p.albumOrder,{stringResource(if(it==AlbumOrder.RECENT)R.string.recent else R.string.alphabetical)}){v->c.settings{it.copy(albumOrder=v)}}}
                     5->{
                         Toggle(R.string.show_progress,p.progress){c.settings{a->a.copy(progress=it)}}
                         Toggle(R.string.show_date,p.creationDate){c.settings{a->a.copy(creationDate=it)}}
@@ -221,10 +234,13 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                         Toggle(R.string.show_filename,p.filename){c.settings{a->a.copy(filename=it)}}
                         Toggle(R.string.autoplay,p.autoplay){c.settings{a->a.copy(autoplay=it)}};Toggle(R.string.audio,p.audio){c.settings{a->a.copy(audio=it)}}
                         Toggle(R.string.loop,p.loop){c.settings{a->a.copy(loop=it)}};Toggle(R.string.always_scrubber,p.alwaysScrubber){c.settings{a->a.copy(alwaysScrubber=it)}}
-                        Toggle(R.string.auto_advance,p.autoAdvance){c.settings{a->a.copy(autoAdvance=it)}};Toggle(R.string.haptics,p.haptics){c.settings{a->a.copy(haptics=it)}}
+                        Text(stringResource(R.string.scrubber_explanation),style=MaterialTheme.typography.bodySmall)
+                        Toggle(R.string.auto_advance,p.autoAdvance){c.settings{a->a.copy(autoAdvance=it)}}
+                        Text(stringResource(R.string.auto_advance_explanation),style=MaterialTheme.typography.bodySmall)
+                        Toggle(R.string.haptics,p.haptics){c.settings{a->a.copy(haptics=it)}}
                     }
-                    6->{Toggle(R.string.achievement_display,p.achievements){c.settings{a->a.copy(achievements=it)}};Toggle(R.string.achievement_animations,p.achievementAnimation){c.settings{a->a.copy(achievementAnimation=it)}};Toggle(R.string.congratulations,p.congratulations){c.settings{a->a.copy(congratulations=it)}}}
-                    7->{Toggle(R.string.notification_enabled,p.notificationEnabled){enabled->c.settings{a->a.copy(notificationEnabled=enabled)};if(enabled&&android.os.Build.VERSION.SDK_INT>=33)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)};NumberField(R.string.notification_threshold,p.notificationThreshold,min=0){v->c.settings{it.copy(notificationThreshold=v)}};NumberField(R.string.frequency,p.notificationFrequencyDays,max=365){v->c.settings{it.copy(notificationFrequencyDays=v)}};Text(stringResource(R.string.approximate),style=MaterialTheme.typography.bodySmall)}
+                    6->{Toggle(R.string.achievement_display,p.achievements){c.settings{a->a.copy(achievements=it)}};Toggle(R.string.achievement_animations,p.achievementAnimation){c.settings{a->a.copy(achievementAnimation=it)}};Toggle(R.string.congratulations,p.congratulations){c.settings{a->a.copy(congratulations=it)}};if(c.storyOffers>0)Toggle(R.string.story_offer,p.stories){c.settings{a->a.copy(stories=it)}}}
+                    7->{Toggle(R.string.notification_enabled,p.notificationEnabled){enabled->c.settings{a->a.copy(notificationEnabled=enabled)};if(enabled&&android.os.Build.VERSION.SDK_INT>=33)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)};NumberField(R.string.notification_threshold,p.notificationThreshold,min=0){v->c.settings{it.copy(notificationThreshold=v)}};NumberField(R.string.frequency,p.notificationFrequencyDays,max=365){v->c.settings{it.copy(notificationFrequencyDays=v)}};ReminderTime(c);Text(stringResource(R.string.approximate),style=MaterialTheme.typography.bodySmall)}
                 }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
@@ -232,6 +248,82 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                 TextButton({if(step==7)finish()else step++}){Text(stringResource(R.string.skip))}
                 Button({if(step==7)finish()else step++}){Text(stringResource(if(step==7)R.string.finish_setup else R.string.continue_label))}
             }
+        }
+    }
+}
+
+@Composable private fun LockedLanguage(){
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Text(stringResource(R.string.language),style=MaterialTheme.typography.bodyMedium)
+        val locked=stringResource(R.string.language_locked)
+        OutlinedButton(onClick={},enabled=false,modifier=Modifier.semantics{contentDescription=locked},
+            colors=ButtonDefaults.outlinedButtonColors(disabledContentColor=MaterialTheme.colorScheme.onSurfaceVariant)){
+            Text(stringResource(R.string.language_english))
+        }
+    }
+}
+@Composable private fun FormatChoice(c:AppController,date:Boolean){
+    val p=c.prefs
+    val values=if(date)listOf("automatic","yyyy-MM-dd","dd.MM.yyyy","MM/dd/yyyy","dd/MM/yyyy","yyyy/MM/dd")else listOf("automatic","12","24")
+    Column{
+        Choice(stringResource(if(date)R.string.date_format else R.string.time_format),values,if(date)p.dateFormat else p.timeFormat,
+            {when(it){"automatic"->stringResource(R.string.automatic);"12"->stringResource(R.string.time_12);"24"->stringResource(R.string.time_24);else->it}}){v->
+            c.settings{if(date)it.copy(dateFormat=v)else it.copy(timeFormat=v)}
+        }
+        Text(dateTimeText(System.currentTimeMillis(),p),style=MaterialTheme.typography.bodySmall)
+    }
+}
+@Composable private fun ReminderTime(c:AppController){
+    val context=LocalContext.current;val p=c.prefs
+    val use24=when(p.timeFormat){"24"->true;"12"->false;else->android.text.format.DateFormat.is24HourFormat(context)}
+    val format=java.text.SimpleDateFormat(if(use24)"HH:mm" else "h:mm a",java.util.Locale.getDefault())
+    val time=java.util.Calendar.getInstance().apply{set(java.util.Calendar.HOUR_OF_DAY,p.notificationMinute/60);set(java.util.Calendar.MINUTE,p.notificationMinute%60)}
+    OutlinedButton({
+        android.app.TimePickerDialog(context,{_,h,m->c.settings{it.copy(notificationMinute=h*60+m)}},p.notificationMinute/60,p.notificationMinute%60,use24).show()
+    }){Text(stringResource(R.string.preferred_time)+" · "+format.format(time.time))}
+}
+
+@Composable private fun NavigationChoices(c:AppController){
+    val sections=c.prefs.sections
+    val up=stringResource(R.string.move_up);val down=stringResource(R.string.move_down)
+    val reorder=stringResource(R.string.reorder)
+    fun move(section:Section,offset:Int):Boolean{
+        val current=c.prefs.sections
+        val index=current.indexOf(section)
+        val target=current.getOrNull(index+offset)
+        if(index<0||target==null)return false
+        c.settings{it.moveSection(section,target)}
+        return true
+    }
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Text(stringResource(R.string.navigation_enabled),style=MaterialTheme.typography.titleSmall)
+        sections.forEach{section->key(section){
+            var height by remember{mutableIntStateOf(1)}
+            var distance by remember{mutableFloatStateOf(0f)}
+            val index=sections.indexOf(section)
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).onSizeChanged{height=it.height.coerceAtLeast(1)}
+                .semantics{customActions=buildList{
+                    if(index>0)add(CustomAccessibilityAction(up){move(section,-1)})
+                    if(index<sections.lastIndex)add(CustomAccessibilityAction(down){move(section,1)})
+                }},verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.size(48.dp).pointerInput(section){
+                    detectVerticalDragGestures(onDragStart={distance=0f},onDragEnd={distance=0f},onDragCancel={distance=0f}){change,amount->
+                        change.consume();distance+=amount
+                        while(distance>=height){if(!move(section,1)){distance=0f;break};distance-=height}
+                        while(distance<=-height){if(!move(section,-1)){distance=0f;break};distance+=height}
+                    }
+                },contentAlignment=Alignment.Center){AppIcon(Mark.REORDER,reorder)}
+                Checkbox(true,{enabled->c.settings{it.setSection(section,enabled)}},enabled=section!=Section.HOME)
+                Text(stringResource(section.label()),Modifier.weight(1f))
+            }
+        }}
+        val disabled=Section.entries.filter{it !in sections}
+        if(disabled.isNotEmpty()){
+            Text(stringResource(R.string.navigation_disabled),style=MaterialTheme.typography.titleSmall,modifier=Modifier.padding(top=8.dp))
+            disabled.forEach{section->Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                Checkbox(false,{enabled->c.settings{it.setSection(section,enabled)}})
+                Text(stringResource(section.label()),Modifier.weight(1f))
+            }}
         }
     }
 }

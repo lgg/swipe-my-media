@@ -22,7 +22,8 @@ data class AssetRow(
     val localFavorite: Boolean = false,
     val nativeFavorite: Boolean = false,
     val confirmedTrash: Boolean = false,
-    val trashPrior: String? = null
+    val trashPrior: String? = null,
+    @ColumnInfo(defaultValue="'LEGACY'") val dateSource:String = DateSource.LEGACY.name
 ) {
     fun media(sync: Boolean) = Media(id, created, bytes, Kind.valueOf(kind), Decision.valueOf(decision), if (sync) nativeFavorite else localFavorite)
 }
@@ -149,14 +150,19 @@ interface LibraryDao {
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun completeCatalog(row: CatalogCompletionRow)
 }
 @Database(entities=[AssetRow::class, HistoryRow::class, LifetimeRow::class, QueueRow::class, BatchRow::class,
-    OperationRow::class, AlbumRow::class, MilestoneRow::class, CatalogCompletionRow::class,QueueSessionRow::class,AnalysisCacheRow::class], version=1, exportSchema=true)
+    OperationRow::class, AlbumRow::class, MilestoneRow::class, CatalogCompletionRow::class,QueueSessionRow::class,AnalysisCacheRow::class], version=2, exportSchema=true)
 abstract class LibraryDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
     companion object {
+        val MIGRATION_1_2=object:androidx.room.migration.Migration(1,2){
+            override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
+                db.execSQL("ALTER TABLE assets ADD COLUMN dateSource TEXT NOT NULL DEFAULT 'LEGACY'")
+            }
+        }
         @Volatile private var instance: LibraryDatabase? = null
         fun get(context: Context): LibraryDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, LibraryDatabase::class.java, "media-state.sqlite")
-                .build().also { instance = it }
+                .addMigrations(MIGRATION_1_2).build().also { instance = it }
         }
     }
 }

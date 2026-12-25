@@ -2,7 +2,7 @@ name: Native verification
 on:
   # This single release branch is enabled only for the final native verification.
   push:
-    branches: [fix/v1.0.1]
+    branches: [fix/v1.0.2]
   workflow_dispatch:
 permissions:
   contents: read

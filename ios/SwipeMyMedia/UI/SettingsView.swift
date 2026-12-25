@@ -1,6 +1,7 @@
 import SwiftUI
 import UserNotifications
 import UIKit
+import UniformTypeIdentifiers
 
 private struct SettingItem:Identifiable{
     let id:String
@@ -28,34 +29,28 @@ struct SettingsView:View {
         item(id,group){Toggle(L(id),isOn:binding(key))}
     }
     private func choice<T:Hashable>(_ id:String,_ group:String,_ key:WritableKeyPath<Preferences,T>,_ values:[T],_ label:@escaping(T)->String)->SettingItem{
-        item(id,group){Picker(L(id),selection:binding(key)){ForEach(values,id:\.self){value in Text(label(value)).tag(value)}}.pickerStyle(.menu)}
+        item(id,group){LabeledChoice(title:L(id),selection:binding(key),values:values,label:label)}
     }
     private func formatChoice(_ id:String,_ key:WritableKeyPath<Preferences,String>,_ values:[String])->SettingItem{
-        item(id,"general"){VStack(alignment:.leading,spacing:4){
-            Picker(L(id),selection:binding(key)){ForEach(values,id:\.self){value in Text(value=="automatic" ? L(value):value).tag(value)}}.pickerStyle(.menu)
-            Text(dateTimeText(Date(),preferences:model.preferences)).font(.caption).foregroundStyle(.secondary)
-        }}
+        item(id,"general"){FormatChoice(model:model,id:id,key:key,values:values)}
     }
     private var all:[SettingItem]{
         var rows=[SettingItem]()
-        rows.append(item("language","general"){Text(L("language_english"))})
-        rows.append(item("access","general"){VStack(alignment:.leading){Button(L("grant_access")){model.requestAccess()};Button(L("app_permissions")){if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}}}})
+        rows.append(item("language","general"){LockedLanguage()})
+        rows.append(item("access","general"){VStack(alignment:.leading,spacing:10){
+            Text(L("app_permissions")).font(.headline)
+            MediaAccessButton(model:model)
+            Button(L("open_app_permissions")){if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}}.buttonStyle(.bordered)
+        }})
         rows.append(formatChoice("date_format",\.dateFormat,["automatic","yyyy-MM-dd","dd.MM.yyyy","MM/dd/yyyy","dd/MM/yyyy","yyyy/MM/dd"]))
         rows.append(formatChoice("time_format",\.timeFormat,["automatic","12","24"]))
         rows.append(choice("theme","appearance",\.theme,Theme.allCases){L($0.rawValue)})
         rows.append(item("accent","appearance"){AccentChoices(model:model)})
         rows.append(toggle("bottom_nav","appearance",\.bottomNavigation))
-        rows.append(item("navigation","appearance"){VStack{
-            ForEach(Section.allCases,id:\.self){section in
-                HStack{
-                    Toggle(section.label,isOn:Binding(get:{model.preferences.sections.contains(section)},set:{enabled in model.update{p in if enabled{if !p.sections.contains(section){p.sections.append(section)}}else{p.sections.removeAll{$0==section}}}})).disabled(section == .home)
-                    if let index=model.preferences.sections.firstIndex(of:section),index>0{Button(L("up")){model.update{$0.sections.swapAt(index,index-1)}}}
-                }
-            }
-        }})
+        rows.append(item("navigation","appearance"){NavigationChoices(model:model)})
         if #available(iOS 26.0,*){rows.append(toggle("liquid_glass","appearance",\.liquidGlass))}
         for direction in Direction.allCases{
-            rows.append(item(direction.rawValue,"sorting"){Picker(L(direction.rawValue),selection:Binding(get:{model.preferences.bindings[direction] ?? .none},set:{action in model.update{$0.bindings[direction]=action}})){ForEach(SortAction.allCases,id:\.self){Text($0.label).tag($0)}}})
+            rows.append(item(direction.rawValue,"sorting"){SwipeChoice(model:model,direction:direction)})
         }
         rows.append(choice("sensitivity","sorting",\.sensitivity,Sensitivity.allCases){L($0.rawValue)})
         rows.append(choice("mode","sorting",\.mode,CatalogMode.allCases){L($0 == .all ? "ungrouped":$0.rawValue)})
@@ -66,9 +61,9 @@ struct SettingsView:View {
         rows.append(choice("catalog_order","sorting",\.catalogOrder,CatalogOrder.allCases){L($0.rawValue)})
         rows += [
             toggle("include_videos","sorting",\.eligibility.videos),toggle("include_screenshots","sorting",\.eligibility.screenshots),toggle("include_recordings","sorting",\.eligibility.recordings),
-            toggle("hide_completed","sorting",\.hideCompleted),toggle("action_buttons","sorting",\.actionButtons),toggle("haptics","sorting",\.haptics),
-            toggle("show_progress","playback",\.progress),toggle("show_date","playback",\.creationDate),toggle("show_size","playback",\.fileSize),toggle("show_filename","playback",\.filename),toggle("availability","playback",\.availability),
-            toggle("autoplay","playback",\.autoplay),toggle("audio","playback",\.audio),toggle("loop","playback",\.loop),toggle("always_scrubber","playback",\.alwaysScrubber),toggle("auto_advance","playback",\.autoAdvance),
+            toggle("hide_completed","sorting",\.hideCompleted),toggle("action_buttons","sorting",\.actionButtons),toggle("swipe_action_labels","sorting",\.swipeActionLabels),toggle("haptics","sorting",\.haptics),
+            toggle("show_progress","playback",\.progress),toggle("show_date","playback",\.creationDate),toggle("show_size","playback",\.fileSize),toggle("show_filename","playback",\.filename),item("availability","playback"){VStack(alignment:.leading){Toggle(L("availability"),isOn:binding(\.availability));Text(L("availability_explanation")).font(.caption).foregroundStyle(.secondary)}},
+            toggle("autoplay","playback",\.autoplay),toggle("audio","playback",\.audio),toggle("loop","playback",\.loop),item("always_scrubber","playback"){VStack(alignment:.leading){Toggle(L("always_scrubber"),isOn:binding(\.alwaysScrubber));Text(L("scrubber_explanation")).font(.caption).foregroundStyle(.secondary)}},item("auto_advance","playback"){VStack(alignment:.leading){Toggle(L("auto_advance"),isOn:binding(\.autoAdvance));Text(L("auto_advance_explanation")).font(.caption).foregroundStyle(.secondary)}},
             toggle("quick_albums","album_favorites",\.quickAlbums),toggle("system_favorites","album_favorites",\.systemFavorites),toggle("favorite_counts","album_favorites",\.favoriteCounts),
             choice("album_order","album_favorites",\.albumOrder,AlbumOrder.allCases){L($0.rawValue)},
             toggle("achievement_display","achievements",\.achievements),toggle("achievement_animations","achievements",\.achievementAnimation),toggle("congratulations","achievements",\.congratulations)
@@ -79,22 +74,23 @@ struct SettingsView:View {
         rows.append(item("frequency","notifications"){PositiveInteger(label:L("frequency"),value:binding(\.notificationFrequencyDays),maximum:365)})
         rows.append(item("preferred_time","notifications"){ReminderTime(model:model)})
         rows.append(item("approximate","notifications"){Text(L("approximate")).font(.caption)})
-        rows.append(item("wizard","help_data"){Button(L("wizard"),action:wizard)})
-        rows.append(item("reset_gestures","help_data"){Button(L("reset_gestures")){resetSwipes=true}})
-        rows.append(item("reset_navigation","help_data"){Button(L("reset_navigation")){resetNavigation=true}})
-        rows.append(item("reset_sorting","help_data"){Button(L("reset_sorting")){resetSorting=true}})
-        rows.append(item("reset_settings","help_data"){Button(L("reset_settings")){reset=true}})
-        rows.append(item("about","help_data"){VStack(spacing:8){
+        rows.append(item("wizard","help_data"){Button(L("wizard"),action:wizard).buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("reset_gestures","help_data"){Button(L("reset_gestures")){resetSwipes=true}.buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("reset_navigation","help_data"){Button(L("reset_navigation")){resetNavigation=true}.buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("reset_sorting","help_data"){Button(L("reset_sorting")){resetSorting=true}.buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("reset_settings","help_data"){Button(L("reset_settings")){reset=true}.buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("about","help_data"){VStack(spacing:16){
             Image("Brand").resizable().frame(width:70,height:70)
             Text(L("app_name")+" "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")).font(.headline)
-            Text(L("created_by"))
-            Button(L("star")){if let url=URL(string:"https://github.com/lgg/swipe-my-media"){openURL(url)}}
-        }.frame(maxWidth:.infinity)})
+            Button(L("send_feedback")){if let url=URL(string:"https://t.me/f_contact_bot"){openURL(url)}}.buttonStyle(.borderedProminent).controlSize(.large)
+            HStack(spacing:4){Text(L("created_by_prefix"));Button{if let url=URL(string:"https://github.com/lgg"){openURL(url)}}label:{Text("lgg").underline()}.buttonStyle(.plain).accessibilityAddTraits(.isLink)}
+            Button(L("star")){if let url=URL(string:"https://github.com/lgg/swipe-my-media"){openURL(url)}}.buttonStyle(.bordered).controlSize(.large)
+        }.frame(maxWidth:.infinity).padding(.vertical,12)})
         return rows
     }
     private func matches(_ row:SettingItem)->Bool{
         func normalize(_ value:String)->String{value.folding(options:[.diacriticInsensitive,.caseInsensitive],locale:.current)}
-        let haystack=normalize(L(row.id)+" "+L(row.group)+" "+L("keywords_"+row.id))
+        let haystack=normalize(L(row.id)+" "+L(row.group)+" "+L("keywords_"+row.id)+(Direction.allCases.contains(where:{$0.rawValue==row.id}) ? " "+L("swipe_"+row.id):""))
         return normalize(query).split(whereSeparator:{ $0.isWhitespace }).allSatisfy{haystack.contains($0)}
     }
     var body:some View {
@@ -106,7 +102,7 @@ struct SettingsView:View {
                     LazyVStack(alignment:.leading,spacing:16){
                         if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
                             ForEach(all.filter(matches)){row in
-                                Button{category=row.group;query="";target=row.id}label:{VStack(alignment:.leading){Text(L(row.id));Text(L(row.group)).font(.caption).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
+                                Button{category=row.group;query="";target=row.id}label:{VStack(alignment:.leading){Text(Direction.allCases.contains(where:{$0.rawValue==row.id}) ? L("swipe_"+row.id):L(row.id));Text(L(row.group)).font(.caption).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
                             }
                         }else{
                             ForEach(all.filter{$0.group==category}){row in
@@ -203,27 +199,46 @@ struct SetupView:View{
                     Text(L(descriptions[step])).font(.subheadline)
                     switch step{
                     case 0:
-                        Text(L("language_english"))
-                        Picker(L("theme"),selection:binding(\.theme)){ForEach(Theme.allCases,id:\.self){Text(L($0.rawValue)).tag($0)}}
+                        LockedLanguage()
+                        LabeledChoice(title:L("theme"),selection:binding(\.theme),values:Theme.allCases,label:{L($0.rawValue)})
                         AccentChoices(model:model)
-                    case 1:Button(L("grant_access")){model.requestAccess()}
+                        FormatChoice(model:model,id:"date_format",key:\.dateFormat,values:["automatic","yyyy-MM-dd","dd.MM.yyyy","MM/dd/yyyy","dd/MM/yyyy","yyyy/MM/dd"])
+                        FormatChoice(model:model,id:"time_format",key:\.timeFormat,values:["automatic","12","24"])
+                        toggle("bottom_nav",\.bottomNavigation)
+                        NavigationChoices(model:model)
+                        if #available(iOS 26.0,*){toggle("liquid_glass",\.liquidGlass)}
+                    case 1:MediaAccessButton(model:model)
                     case 2:
-                        ForEach(Direction.allCases,id:\.self){direction in Picker(L(direction.rawValue),selection:Binding(get:{model.preferences.bindings[direction] ?? .none},set:{value in model.update{$0.bindings[direction]=value}})){ForEach(SortAction.allCases,id:\.self){Text($0.label).tag($0)}}}
+                        ForEach(Direction.allCases,id:\.self){direction in SwipeChoice(model:model,direction:direction)}
+                        LabeledChoice(title:L("sensitivity"),selection:binding(\.sensitivity),values:Sensitivity.allCases,label:{L($0.rawValue)})
+                        toggle("swipe_action_labels",\.swipeActionLabels)
+                        toggle("action_buttons",\.actionButtons)
                         Text(L("wizard_demo")).font(.subheadline)
                         PracticeCard(model:model)
                     case 3:
-                        Picker(L("mode"),selection:binding(\.mode)){ForEach(CatalogMode.allCases,id:\.self){Text(L($0 == .all ? "ungrouped":$0.rawValue)).tag($0)}}
+                        LabeledChoice(title:L("mode"),selection:binding(\.mode),values:CatalogMode.allCases,label:{L($0 == .all ? "ungrouped":$0.rawValue)})
                         if model.preferences.mode == .batch{PositiveInteger(label:L("batch_size"),value:binding(\.batchSize))}
-                        Picker(L("asset_order"),selection:binding(\.assetOrder)){ForEach(AssetOrder.allCases,id:\.self){Text(L($0.rawValue)).tag($0)}}
-                        Picker(L("catalog_order"),selection:binding(\.catalogOrder)){ForEach(CatalogOrder.allCases,id:\.self){Text(L($0.rawValue)).tag($0)}}
+                        LabeledChoice(title:L("asset_order"),selection:binding(\.assetOrder),values:AssetOrder.allCases,label:{L($0.rawValue)})
+                        LabeledChoice(title:L("catalog_order"),selection:binding(\.catalogOrder),values:CatalogOrder.allCases,label:{L($0.rawValue)})
+                        LabeledChoice(title:L("catalog_layout"),selection:binding(\.grid),values:[true,false],label:{L($0 ? "grid":"list")})
+                        toggle("hide_completed",\.hideCompleted)
+                        PositiveInteger(label:L("shuffle_count"),value:binding(\.shuffleLimitCount),minimum:0)
+                        PositiveInteger(label:L("shuffle_minutes"),value:binding(\.shuffleLimitMinutes),minimum:0,maximum:1440)
                         toggle("include_videos",\.eligibility.videos);toggle("include_screenshots",\.eligibility.screenshots);toggle("include_recordings",\.eligibility.recordings)
                     case 4:
                         toggle("system_favorites",\.systemFavorites);toggle("quick_albums",\.quickAlbums);toggle("favorite_counts",\.favoriteCounts)
+                        LabeledChoice(title:L("album_order"),selection:binding(\.albumOrder),values:AlbumOrder.allCases,label:{L($0.rawValue)})
                     case 5:
                         toggle("show_progress",\.progress);toggle("show_date",\.creationDate);toggle("show_size",\.fileSize);toggle("show_filename",\.filename);toggle("availability",\.availability)
-                        toggle("autoplay",\.autoplay);toggle("audio",\.audio);toggle("loop",\.loop);toggle("always_scrubber",\.alwaysScrubber);toggle("auto_advance",\.autoAdvance);toggle("haptics",\.haptics)
+                        Text(L("availability_explanation")).font(.caption).foregroundStyle(.secondary)
+                        toggle("autoplay",\.autoplay);toggle("audio",\.audio);toggle("loop",\.loop);toggle("always_scrubber",\.alwaysScrubber)
+                        Text(L("scrubber_explanation")).font(.caption).foregroundStyle(.secondary)
+                        toggle("auto_advance",\.autoAdvance)
+                        Text(L("auto_advance_explanation")).font(.caption).foregroundStyle(.secondary)
+                        toggle("haptics",\.haptics)
                     case 6:
                         toggle("achievement_display",\.achievements);toggle("achievement_animations",\.achievementAnimation);toggle("congratulations",\.congratulations)
+                        if model.storyOffers>0{toggle("story_offer",\.stories)}
                     default:
                         ReminderToggle(model:model);PositiveInteger(label:L("notification_threshold"),value:binding(\.notificationThreshold),minimum:0);PositiveInteger(label:L("frequency"),value:binding(\.notificationFrequencyDays),maximum:365);ReminderTime(model:model);Text(L("approximate")).font(.caption)
                     }
@@ -232,4 +247,116 @@ struct SetupView:View{
             }
         }.padding(24)
     }
+}
+
+private struct LabeledChoice<Value:Hashable>:View{
+    let title:String
+    @Binding var selection:Value
+    let values:[Value]
+    let label:(Value)->String
+    var body:some View{
+        VStack(alignment:.leading,spacing:5){
+            Text(title).font(.subheadline)
+            Picker(title,selection:$selection){ForEach(values,id:\.self){value in Text(label(value)).tag(value)}}
+                .pickerStyle(.menu).labelsHidden().accessibilityLabel(title)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.vertical,4).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
+        }
+    }
+}
+private struct LockedLanguage:View{
+    var body:some View{
+        VStack(alignment:.leading,spacing:5){
+            Text(L("language")).font(.subheadline)
+            Text(L("language_english"))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).padding(.horizontal,12)
+                .background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
+                .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(.secondary.opacity(0.45),lineWidth:1))
+                .accessibilityLabel(L("language")).accessibilityValue(L("language_english")).accessibilityHint(L("language_locked"))
+        }
+    }
+}
+private struct FormatChoice:View{
+    @ObservedObject var model:AppModel
+    let id:String
+    let key:WritableKeyPath<Preferences,String>
+    let values:[String]
+    var body:some View{
+        VStack(alignment:.leading,spacing:4){
+            LabeledChoice(title:L(id),selection:Binding(get:{model.preferences[keyPath:key]},set:{value in model.update{$0[keyPath:key]=value}}),values:values,label:{value in
+                value=="automatic" ? L(value):value=="12" ? L("time_12"):value=="24" ? L("time_24"):value
+            })
+            Text(dateTimeText(Date(),preferences:model.preferences)).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+private struct SwipeChoice:View{
+    @ObservedObject var model:AppModel
+    let direction:Direction
+    var body:some View{
+        LabeledChoice(title:L("swipe_"+direction.rawValue),selection:Binding(get:{model.preferences.bindings[direction] ?? .none},set:{value in model.update{$0.bindings[direction]=value}}),values:SortAction.allCases,label:{$0.label})
+    }
+}
+private struct MediaAccessButton:View{
+    @ObservedObject var model:AppModel
+    var body:some View{
+        VStack(alignment:.leading,spacing:6){
+            Button(L("grant_access")){model.requestAccess()}.buttonStyle(.borderedProminent).controlSize(.large)
+            if model.fullAccess{Text(L("access_full")).font(.caption).foregroundStyle(.secondary)}
+            else if model.access{Text(L("limited")).font(.caption).foregroundStyle(.secondary)}
+        }
+    }
+}
+private struct NavigationChoices:View{
+    @ObservedObject var model:AppModel
+    @State private var dragged:Section?
+    private let type=UTType(exportedAs:"io.github.lgg.swipemymedia.navigation-section")
+    private func move(_ source:Section,_ target:Section){
+        model.update{$0.moveSection(source,to:target)}
+    }
+    private func row(_ section:Section,enabled:Bool)->some View{
+        Toggle(section.label,isOn:Binding(get:{model.preferences.sections.contains(section)},set:{value in model.update{$0.setSection(section,enabled:value)}})).disabled(section == .home)
+    }
+    private func activeRow(_ section:Section)->some View{
+        HStack(spacing:8){
+            AppIcon(mark:.reorder,label:L("reorder")).frame(width:44,height:44)
+                .contentShape(Rectangle()).onDrag{
+                    dragged=section
+                    let provider=NSItemProvider()
+                    provider.registerDataRepresentation(forTypeIdentifier:type.identifier,visibility:.ownProcess){completion in
+                        completion(Data(section.rawValue.utf8),nil);return nil
+                    }
+                    return provider
+                }
+                .accessibilityHidden(true)
+            row(section,enabled:true)
+        }.contentShape(Rectangle())
+        .onDrop(of:[type],delegate:NavigationDrop(target:section,dragged:$dragged,move:move))
+        .accessibilityAction(named:Text(L("move_up"))){
+            if let index=model.preferences.sections.firstIndex(of:section),index>0{move(section,model.preferences.sections[index-1])}
+        }
+        .accessibilityAction(named:Text(L("move_down"))){
+            if let index=model.preferences.sections.firstIndex(of:section),index+1<model.preferences.sections.count{move(section,model.preferences.sections[index+1])}
+        }
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:8){
+            Text(L("navigation_enabled")).font(.headline)
+            ForEach(model.preferences.sections,id:\.self){section in activeRow(section)}
+            let disabled=Section.allCases.filter{!model.preferences.sections.contains($0)}
+            if !disabled.isEmpty{
+                Text(L("navigation_disabled")).font(.headline).padding(.top,8)
+                ForEach(disabled,id:\.self){section in row(section,enabled:false)}
+            }
+        }
+    }
+}
+private struct NavigationDrop:DropDelegate{
+    let target:Section
+    @Binding var dragged:Section?
+    let move:(Section,Section)->Void
+    func dropEntered(info:DropInfo){if let dragged,dragged != target{move(dragged,target)}}
+    func dropUpdated(info:DropInfo)->DropProposal?{DropProposal(operation:.move)}
+    func performDrop(info:DropInfo)->Bool{let valid=dragged != nil;dragged=nil;return valid}
 }

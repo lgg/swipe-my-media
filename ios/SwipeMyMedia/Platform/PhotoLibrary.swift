@@ -18,35 +18,55 @@ final class PhotoLibrary {
         await PHPhotoLibrary.requestAuthorization(for: .readWrite)
     }
     private func accessible() -> Bool { Self.authorization == .authorized || Self.authorization == .limited }
-    func enumerate(onBatch: ([AssetRow], Int, Int) throws -> Void) throws {
-        guard accessible() else { throw PhotoLibraryError.accessDenied }
-        let options = PHFetchOptions()
-        options.includeHiddenAssets = false
-        options.predicate = NSPredicate(format:"mediaType == %d OR mediaType == %d",
-                                        PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
-        let result=PHAsset.fetchAssets(with:options)
-        var batch=[AssetRow](); batch.reserveCapacity(256)
-        for offset in 0..<result.count {
-            let item=result.object(at:offset)
+    func visibleAssets() -> PHFetchResult<PHAsset> {
+        let options=PHFetchOptions()
+        options.includeHiddenAssets=false
+        options.wantsIncrementalChangeDetails=true
+        options.predicate=NSPredicate(format:"mediaType == %d OR mediaType == %d",
+                                      PHAssetMediaType.image.rawValue,PHAssetMediaType.video.rawValue)
+        return PHAsset.fetchAssets(with:options)
+    }
+    func row(_ item:PHAsset)->AssetRow{
+        let name=PHAssetResource.assetResources(for:item).first?.originalFilename ?? ""
+        let kind:MediaKind
+        if item.mediaType == .video{
+            if #available(iOS 26.0,*),item.mediaSubtypes.contains(.videoScreenRecording){kind = .screenRecording}
+            else{let lower=name.lowercased();kind=(lower.hasPrefix("rpreplay")||lower.hasPrefix("screenrecord")) ? .screenRecording:.video}
+        }else{kind=item.mediaSubtypes.contains(.photoScreenshot) ? .screenshot:.photo}
+        let created=item.creationDate.map{Int64($0.timeIntervalSince1970*1000)}
+        let revised=item.modificationDate.map{Int64($0.timeIntervalSince1970*1000)}
+        var added:Int64?
+        if #available(iOS 26.0,*){let date:Date?=item.addedDate;added=date.map{Int64($0.timeIntervalSince1970*1000)}}
+        return AssetRow(id:item.localIdentifier,name:name,kind:kind.rawValue,created:created,added:added,bytes:nil,revised:revised,nativeFavorite:item.isFavorite)
+    }
+    func enumerate(_ result:PHFetchResult<PHAsset>,onBatch:([AssetRow],Int,Int)throws->Void)throws{
+        guard accessible() else{throw PhotoLibraryError.accessDenied}
+        var batch=[AssetRow]();batch.reserveCapacity(256)
+        for offset in 0..<result.count{
             try Task.checkCancellation()
-            let name=PHAssetResource.assetResources(for:item).first?.originalFilename ?? ""
-            let kind: MediaKind
-            if item.mediaType == .video {
-                if #available(iOS 26.0,*),item.mediaSubtypes.contains(.videoScreenRecording){kind = .screenRecording}
-                else{let lower=name.lowercased();kind=(lower.hasPrefix("rpreplay")||lower.hasPrefix("screenrecord")) ? .screenRecording:.video}
-            } else { kind = item.mediaSubtypes.contains(.photoScreenshot) ? .screenshot : .photo }
-            let created=item.creationDate.map { Int64($0.timeIntervalSince1970*1000) }
-            let revised=item.modificationDate.map { Int64($0.timeIntervalSince1970*1000) }
-            var added:Int64?
-            if #available(iOS 26.0,*){let date:Date?=item.addedDate;added=date.map{Int64($0.timeIntervalSince1970*1000)}}
-            batch.append(AssetRow(id:item.localIdentifier,name:name,kind:kind.rawValue,created:created,
-                                  added:added,bytes:nil,revised:revised,nativeFavorite:item.isFavorite))
-            if batch.count == 256 {
-                try onBatch(batch,offset+1,result.count)
-                batch.removeAll(keepingCapacity:true)
+            batch.append(row(result.object(at:offset)))
+            if batch.count==256{try onBatch(batch,offset+1,result.count);batch.removeAll(keepingCapacity:true)}
+        }
+        if !batch.isEmpty{try onBatch(batch,result.count,result.count)}
+    }
+    // Query only affected identifiers. Hidden assets and limited authorization are not proof of deletion.
+    func changedRows(_ ids:Set<String>)throws->(visible:[AssetRow],hidden:Set<String>){
+        guard accessible()else{throw PhotoLibraryError.accessDenied}
+        let options=PHFetchOptions();options.includeHiddenAssets=true
+        let all=Array(ids)
+        var visible=[AssetRow](),hidden=Set<String>()
+        for start in stride(from:0,to:all.count,by:500){
+            try Task.checkCancellation()
+            let end=min(start+500,all.count)
+            let result=PHAsset.fetchAssets(withLocalIdentifiers:Array(all[start..<end]),options:options)
+            for i in 0..<result.count{
+                try Task.checkCancellation()
+                let asset=result.object(at:i)
+                if asset.isHidden{hidden.insert(asset.localIdentifier)}
+                else if asset.mediaType == .image || asset.mediaType == .video{visible.append(row(asset))}
             }
         }
-        if !batch.isEmpty { try onBatch(batch,result.count,result.count) }
+        return (visible,hidden)
     }
     func asset(_ id: String) -> PHAsset? {
         guard accessible() else { return nil }

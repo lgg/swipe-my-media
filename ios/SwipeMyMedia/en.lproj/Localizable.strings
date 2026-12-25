@@ -113,14 +113,14 @@
 "show_size" = "Show file size";
 "show_filename" = "Show filename";
 "action_buttons" = "Show action buttons";
-"quick_albums" = "Quick album strip";
+"quick_albums" = "Show quick album strip";
 "system_favorites" = "Sync system favorites";
 "favorite_counts" = "Favorite action counts as keep";
-"autoplay" = "Autoplay";
-"audio" = "Sound by default";
+"autoplay" = "Autoplay videos";
+"audio" = "Play video sound by default";
 "loop" = "Loop video";
-"always_scrubber" = "Always show scrubber";
-"auto_advance" = "Auto-advance at video end";
+"always_scrubber" = "Always show video playback controls";
+"auto_advance" = "Automatically move to the next item when a video ends";
 "haptics" = "Haptics";
 "achievement_display" = "Show achievements";
 "achievement_animations" = "Achievement animations";
@@ -171,7 +171,7 @@
 "settings_reset_prompt" = "Restore settings without losing sorting history or statistics?";
 "sorting_reset_prompt" = "Reset sorting status without removing any original media or lifetime statistics?";
 "about" = "About";
-"created_by" = "Created by LGG";
+"created_by" = "created by lgg";
 "star" = "Star on GitHub";
 "guide_copy" = "Practice swiping a demonstration card. Swipe mappings can be changed in Settings. Deletion marks go to the review queue; only confirmed system trash operations remove media from the library. Undo restores reversible decisions. Albums organize real media; catalogs, Shuffle, Series Duel and Duplicates share sorting state.";
 "practice" = "Practice";
@@ -180,7 +180,7 @@
 "no_achievements" = "No achievements yet";
 "search_albums" = "Search albums";
 "liquid_glass" = "Liquid Glass";
-"availability" = "Media availability";
+"availability" = "Show media availability (iCloud or local)";
 "no_groups"="No groups found";
 "select_extra"="Select extra copies";
 "suggested_keep"="Suggested retained copy";
@@ -288,3 +288,27 @@
 "accent_purple" = "Purple";
 "review_sorted" = "Review sorted media";
 "unknown_filename" = "Unknown filename";
+
+"created_by_prefix" = "created by";
+"send_feedback" = "Send feedback";
+"open_app_permissions" = "Open app permissions in Settings";
+"language_locked" = "English is currently the only available language.";
+"swipe_up" = "Swipe up";
+"swipe_down" = "Swipe down";
+"swipe_left" = "Swipe left";
+"swipe_right" = "Swipe right";
+"swipe_action_labels" = "Show swipe action labels";
+"keywords_swipe_action_labels" = "swipe gesture preview text action icon";
+"navigation_enabled" = "Enabled navigation items";
+"navigation_disabled" = "Disabled navigation items";
+"reorder" = "Reorder";
+"move_up" = "Move up";
+"move_down" = "Move down";
+"catalog_layout" = "Catalog layout";
+"time_12" = "12-hour";
+"time_24" = "24-hour";
+"auto_advance_explanation" = "Skips the current item without sorting it. Takes precedence over looping.";
+
+"availability_explanation" = "Shows whether the media is locally available, requires iCloud access, or has not been checked. Does not change media permissions.";
+"scrubber_explanation" = "Keep the video timeline, seeking and play/pause controls visible.";
+"access_full" = "Full media access granted.";

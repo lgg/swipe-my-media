@@ -31,6 +31,7 @@ data class Preferences(
     val fileSize: Boolean = true,
     val filename: Boolean = false,
     val actionButtons: Boolean = false,
+    val swipeActionLabels: Boolean = true,
     val quickAlbums: Boolean = false,
     val albumOrder: AlbumOrder = AlbumOrder.RECENT,
     val systemFavorites: Boolean = true,
@@ -63,6 +64,17 @@ data class Preferences(
         PreferenceReset.SWIPES->copy(bindings=MediaRules.defaultBindings)
         PreferenceReset.NAVIGATION->copy(bottomNavigation=Preferences().bottomNavigation,sections=Preferences().sections)
     }
+    fun setSection(section:Section,enabled:Boolean):Preferences=when{
+        enabled && section !in sections->copy(sections=sections+section)
+        !enabled && section!=Section.HOME->copy(sections=sections-section)
+        else->this
+    }
+    fun moveSection(section:Section,target:Section):Preferences{
+        val from=sections.indexOf(section);val to=sections.indexOf(target)
+        if(from<0||to<0||from==to)return this
+        val next=sections.toMutableList();next.removeAt(from);next.add(to,section)
+        return copy(sections=next)
+    }
     val eligibility get() = Eligibility(includeVideos, includeScreenshots, includeRecordings)
 }
 class PreferenceStore(context: Context) {
@@ -77,7 +89,7 @@ class PreferenceStore(context: Context) {
             .put("sensitivity",p.sensitivity.name).put("mode",p.mode.name).put("batchSize",p.batchSize).put("shuffleLimitCount",p.shuffleLimitCount).put("shuffleLimitMinutes",p.shuffleLimitMinutes)
             .put("catalogOrder",p.catalogOrder.name).put("assetOrder",p.assetOrder.name).put("grid",p.grid)
             .put("hideCompleted",p.hideCompleted).put("progress",p.progress).put("creationDate",p.creationDate)
-            .put("fileSize",p.fileSize).put("filename",p.filename).put("actionButtons",p.actionButtons)
+            .put("fileSize",p.fileSize).put("filename",p.filename).put("actionButtons",p.actionButtons).put("swipeActionLabels",p.swipeActionLabels)
             .put("quickAlbums",p.quickAlbums).put("albumOrder",p.albumOrder.name).put("systemFavorites",p.systemFavorites)
             .put("favoriteCounts",p.favoriteCounts).put("autoplay",p.autoplay).put("audio",p.audio)
             .put("loop",p.loop).put("alwaysScrubber",p.alwaysScrubber).put("autoAdvance",p.autoAdvance)
@@ -115,7 +127,7 @@ class PreferenceStore(context: Context) {
             catalogOrder=readEnum("catalogOrder",defaults.catalogOrder),assetOrder=readEnum("assetOrder",defaults.assetOrder),
             grid=b("grid",true),hideCompleted=b("hideCompleted",false),progress=b("progress",true),
             creationDate=b("creationDate",true),fileSize=b("fileSize",true),filename=b("filename",false),
-            actionButtons=b("actionButtons",false),quickAlbums=b("quickAlbums",false),albumOrder=readEnum("albumOrder",defaults.albumOrder),
+            actionButtons=b("actionButtons",false),swipeActionLabels=b("swipeActionLabels",true),quickAlbums=b("quickAlbums",false),albumOrder=readEnum("albumOrder",defaults.albumOrder),
             systemFavorites=b("systemFavorites",true),favoriteCounts=b("favoriteCounts",false),
             autoplay=b("autoplay",true),audio=b("audio",false),loop=b("loop",true),
             alwaysScrubber=b("alwaysScrubber",false),autoAdvance=b("autoAdvance",false),haptics=b("haptics",true),

@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Mark:String { case home,trash,stats,settings,guide,history,award,back,undo,more,keep,album,skip,favorite,empty,grid,list,shuffle,series,duplicates,search,mute,sound,play,pause,add,close }
+enum Mark:String { case home,trash,stats,settings,guide,history,award,back,undo,more,keep,album,skip,favorite,empty,grid,list,shuffle,series,duplicates,search,mute,sound,play,pause,add,close,reorder }
 struct AppIcon: View {
     let mark:Mark
     let label:String
@@ -45,6 +45,7 @@ struct AppIcon: View {
             case .pause:line(9,5,9,19);line(15,5,15,19)
             case .add:line(5,12,19,12);line(12,5,12,19)
             case .close:line(6,6,18,18);line(18,6,6,18)
+            case .reorder:for y in [CGFloat(7),12,17]{line(5,y,19,y)}
             }
             context.stroke(p,with:.color(color),style:StrokeStyle(lineWidth:1.75*scale,lineCap:.round,lineJoin:.round))
         }
