@@ -63,6 +63,6 @@ class MainActivity: ComponentActivity() {
     override fun onResume(){
         super.onResume()
         access=accessAvailable();controller.setAccess(fullAccess())
-        if(access)controller.refresh()
+        if(access)controller.onForeground()
     }
 }

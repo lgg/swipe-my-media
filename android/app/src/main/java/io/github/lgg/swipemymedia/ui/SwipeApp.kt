@@ -41,6 +41,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import io.github.lgg.swipemymedia.platform.MediaStoreLibrary
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -189,9 +192,13 @@ fun bytesText(value:Long?):String?=value?.let{
             Metric(c.lifetime.count{it.trashed}.toString()+" / "+(bytesText(knownVolume(c.lifetime))?:stringResource(R.string.unknown_size)),stringResource(R.string.sent_to_trash),Modifier.weight(1f))
         }
         if(!c.adequateAccess)Text(stringResource(R.string.limited),style=MaterialTheme.typography.bodySmall)
-        if(c.syncing)Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text(stringResource(R.string.indexed_count,c.indexed))}
+        if(c.indexStatus)Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
+            if(c.syncing&&c.discovered>0){LinearProgressIndicator(progress={c.indexed.toFloat().div(c.discovered).coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.index_progress,c.indexed,c.discovered),style=MaterialTheme.typography.bodySmall)}
+            else if(c.indexDone){LinearProgressIndicator(progress={1f},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.index_complete),style=MaterialTheme.typography.bodySmall)}
+            else{LinearProgressIndicator(Modifier.fillMaxWidth());Text(stringResource(R.string.indexed_count,c.indexed),style=MaterialTheme.typography.bodySmall)}
+        }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            OutlinedButton(onClick={c.start(Catalog("${c.prefs.sourceVolume}:${c.prefs.source}:${c.scope.name}/shuffle","shuffle",c.scopedMedia),true)},modifier=Modifier.weight(1f)){AppIcon(Mark.SHUFFLE,stringResource(R.string.shuffle));Text(stringResource(R.string.shuffle),modifier=Modifier.padding(start=5.dp))}
+            OutlinedButton(onClick={c.start(c.shuffleCatalog(),true)},modifier=Modifier.weight(1f)){AppIcon(Mark.SHUFFLE,stringResource(R.string.shuffle));Text(stringResource(R.string.shuffle),modifier=Modifier.padding(start=5.dp))}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedButton(onClick={analysis(false)},modifier=Modifier.weight(1f)){AppIcon(Mark.SERIES,stringResource(R.string.series));Text(stringResource(R.string.series))}
@@ -209,7 +216,10 @@ fun bytesText(value:Long?):String?=value?.let{
         }
         if(catalogs.isEmpty()&&!c.syncing)Text(stringResource(R.string.no_media),Modifier.padding(20.dp))
         LazyVerticalGrid(columns=if(c.prefs.grid)GridCells.Adaptive(150.dp)else GridCells.Fixed(1),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            items(catalogs,key={it.id}){catalog->
+            var completedSection=false
+            catalogs.forEach{catalog->
+                if(catalog.complete&&!completedSection){completedSection=true;item(span={GridItemSpan(maxLineSpan)},key="completed-section"){Text(stringResource(R.string.completed),style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=6.dp))}}
+                item(key=catalog.id){
                 Card(onClick={if(catalog.complete)c.reviewSorted=catalog else c.start(catalog)}){
                     Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         val cover=c.rows.firstOrNull{row->row.id==catalog.assets.firstOrNull()?.id}
@@ -221,6 +231,7 @@ fun bytesText(value:Long?):String?=value?.let{
                         else if(catalog.assets.any{it.decision!=Decision.UNSORTED})TextButton({c.reviewSorted=catalog}){Text(stringResource(R.string.sorted))}
                     }
                 }
+            }
             }
         }
     }
@@ -247,7 +258,7 @@ fun bytesText(value:Long?):String?=value?.let{
     val context=LocalContext.current
     val unsortedIDs=remember(c.rows){c.rows.filter{it.decision==Decision.UNSORTED.name}.mapTo(HashSet()){it.id}}
     BackHandler{c.exit()}
-    LaunchedEffect(row?.id,c.queueIDs,c.skippedIDs){if(row==null)c.completeCatalog()}
+    LaunchedEffect(row?.id,c.queueIDs,c.skippedIDs,c.scanComplete){if(row==null)c.completeCatalog()}
     fun perform(action:Action){
         if(c.busy)return
         when(action){
@@ -259,7 +270,7 @@ fun bytesText(value:Long?):String?=value?.let{
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(10.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
             SmallIcon(Mark.BACK,R.string.back){c.exit()};Spacer(Modifier.weight(1f))
-            if(c.prefs.progress)Text(stringResource(R.string.count_total,catalog.assets.size-c.queueIDs.count{q->q in unsortedIDs},catalog.assets.size))
+            if(c.prefs.progress)Column(Modifier.weight(3f),horizontalAlignment=Alignment.CenterHorizontally){val total=catalog.assets.size.coerceAtLeast(c.queueIDs.size);val processed=(total-c.queueIDs.count{q->q in unsortedIDs}).coerceIn(0,total);LinearProgressIndicator(progress={if(total==0)0f else processed.toFloat()/total},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.count_total,processed,total))}
             Spacer(Modifier.weight(1f));SmallIcon(Mark.UNDO,R.string.undo,!c.busy){c.undo(native)}
         }
         if(row==null){
@@ -315,8 +326,8 @@ fun bytesText(value:Long?):String?=value?.let{
             }
             if(c.prefs.quickAlbums){
                 LaunchedEffect(row.id){c.loadAlbums()}
-                val recent=c.albumPrefs.sortedWith(compareByDescending<io.github.lgg.swipemymedia.data.AlbumRow>{it.pinned}.thenByDescending{it.used}).take(6)
-                LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){items(recent){album->AssistChip(onClick={c.prepareMove(row,album.id,native)},label={Text(album.id.trimEnd('/').substringAfterLast('/'))})}}
+                val recent=orderedAlbums(c.nativeAlbums,c.albumPrefs,c.prefs.albumOrder).filter{album->c.albumPrefs.any{it.id==album.id&&(it.pinned||it.used>0)}}.take(6)
+                LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){items(recent,key={it.id}){album->AssistChip(onClick={c.prepareMove(row,album.path,native)},label={Text(album.title)})}}
             }
             if(c.prefs.actionButtons)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
                 Action.entries.filter{it!=Action.NONE}.forEach{action->IconButton(onClick={perform(action)},enabled=!c.busy){AppIcon(action.icon(),stringResource(action.label()),color=action.tint())}}
@@ -373,18 +384,42 @@ fun bytesText(value:Long?):String?=value?.let{
         }
     }
 }
+fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io.github.lgg.swipemymedia.data.AlbumRow>,order:AlbumOrder):List<MediaStoreLibrary.NativeAlbum>{
+    val pins=preferences.associateBy{it.id}
+    return albums.sortedWith(compareByDescending<MediaStoreLibrary.NativeAlbum>{pins[it.id]?.pinned==true}.thenByDescending{if(order==AlbumOrder.RECENT)pins[it.id]?.used?:0 else 0}.thenBy{it.title.lowercase()}.thenBy{it.path})
+}
 @Composable fun AlbumPicker(c:AppController,row:AssetRow,dismiss:()->Unit,select:(String)->Unit){
     var filter by remember{mutableStateOf("")};var name by remember{mutableStateOf("")}
     val pins=c.albumPrefs.associateBy{it.id}
-    val albums=(c.nativeAlbums+c.rows.map{it.source}).distinct().filter{it.contains(filter,true)}.sortedWith(compareByDescending<String>{pins[it]?.pinned==true}.thenByDescending{if(c.prefs.albumOrder==AlbumOrder.RECENT)pins[it]?.used?:0 else 0}.thenBy{it})
+    val albums=orderedAlbums(c.nativeAlbums,c.albumPrefs,c.prefs.albumOrder).filter{it.title.contains(filter,true)||it.path.contains(filter,true)}
+    val root=if(row.media(c.prefs.systemFavorites).video)"Movies/" else "Pictures/"
     AlertDialog(onDismissRequest=dismiss,title={Text(stringResource(R.string.album_picker))},text={
         Column{
-            OutlinedTextField(filter,{filter=it},label={Text(stringResource(R.string.album_search))})
-            LazyColumn(Modifier.heightIn(max=300.dp)){items(albums){album->Row(verticalAlignment=Alignment.CenterVertically){TextButton({select(album)},Modifier.weight(1f)){Text(album)};SmallIcon(Mark.AWARD,if(pins[album]?.pinned==true)R.string.unpin_album else R.string.pin_album){c.pinAlbum(album)}}}}
+            OutlinedTextField(filter,{filter=it},label={Text(stringResource(R.string.album_search))},singleLine=true)
+            LazyVerticalGrid(columns=GridCells.Adaptive(97.dp),modifier=Modifier.fillMaxWidth().heightIn(max=300.dp),verticalArrangement=Arrangement.spacedBy(6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items(albums,key={it.id}){album->
+                    Column(Modifier.fillMaxWidth().clickable{select(album.path)}.padding(4.dp)){
+                        Box(Modifier.height(84.dp).fillMaxWidth()){
+                            if(album.cover!=null)Thumbnail(album.cover,Modifier.fillMaxSize())else AppIcon(Mark.ALBUM,album.title,Modifier.align(Alignment.Center))
+                            Box(Modifier.align(Alignment.TopEnd)){SmallIcon(Mark.AWARD,if(pins[album.id]?.pinned==true)R.string.unpin_album else R.string.pin_album){c.pinAlbum(album.id)}}
+                        }
+                        Text(album.title,maxLines=2,style=MaterialTheme.typography.bodyMedium)
+                        Text(album.count.toString(),style=MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
             OutlinedTextField(name,{name=it},label={Text(stringResource(R.string.directory_name))},singleLine=true)
-            TextButton(onClick={select("Pictures/"+name.trim()+"/")},enabled=name.isNotBlank()&&name.none{it=='/'||it=='\\'}&&name.trim()!=".."&&name.trim()!="."){Text(stringResource(R.string.new_album))}
+            TextButton(onClick={select(root+name.trim()+"/")},enabled=name.trim().isNotBlank()&&name.none{it=='/'||it=='\\'}&&!name.trim().startsWith(".")){Text(stringResource(R.string.new_album))}
         }
     },confirmButton={TextButton(dismiss){Text(stringResource(R.string.cancel))}})
+}
+@Composable fun FullscreenPreview(row:AssetRow,c:AppController,dismiss:()->Unit){
+    Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(10.dp)){
+            SmallIcon(Mark.BACK,R.string.back,click=dismiss)
+            Box(Modifier.fillMaxWidth().weight(1f)){MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio})}
+        }
+    }
 }
 @Composable fun SortedReview(c:AppController,catalog:Catalog,close:()->Unit){
     var reset by remember{mutableStateOf<Set<String>?>(null)}
@@ -398,7 +433,7 @@ fun bytesText(value:Long?):String?=value?.let{
         }
     }
     if(reset!=null)AlertDialog(onDismissRequest={reset=null},text={Text(stringResource(R.string.sorting_reset_prompt))},confirmButton={TextButton({c.resetSorting(reset!!);reset=null}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({reset=null}){Text(stringResource(R.string.cancel))}})
-    preview?.let{row->AlertDialog(onDismissRequest={preview=null},text={Box(Modifier.height(350.dp)){MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio})}},confirmButton={TextButton({preview=null}){Text(stringResource(R.string.back))}})}
+    preview?.let{row->FullscreenPreview(row,c){preview=null}}
 }
 
 @Composable fun TrashQueue(c:AppController,native:(PendingIntent)->Unit){
@@ -406,6 +441,7 @@ fun bytesText(value:Long?):String?=value?.let{
     var clear by remember{mutableStateOf(false)}
     var preview by remember{mutableStateOf<AssetRow?>(null)}
     val rows=c.pending
+    var period by remember { mutableStateOf<String?>(null) }
     val groups=rows.groupBy{it.created?.let{date->java.time.YearMonth.from(Instant.ofEpochMilli(date).atZone(ZoneId.systemDefault()))}}
         .entries.sortedWith(compareByDescending<Map.Entry<java.time.YearMonth?,List<AssetRow>>>{it.key!=null}.thenByDescending{it.key})
     Column(Modifier.fillMaxSize().padding(12.dp)){
@@ -414,13 +450,17 @@ fun bytesText(value:Long?):String?=value?.let{
             val photos=rows.count{it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name}
             Row(verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){Text(stringResource(R.string.story_photos,photos));Text(stringResource(R.string.story_videos,rows.size-photos))}
-                Text(bytesText(rows.sumOf{it.bytes?:0})?:stringResource(R.string.unknown_size))
+                Text(if(rows.any{it.bytes==null})stringResource(R.string.partial_size,bytesText(rows.sumOf{it.bytes?:0})?:stringResource(R.string.unknown_size))else bytesText(rows.sumOf{it.bytes?:0})?:stringResource(R.string.unknown_size))
                 TextButton({clear=true}){Text(stringResource(R.string.clear_queue))}
             }
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                item{FilterChip(selected=period==null,onClick={period=null},label={Text(stringResource(R.string.all))})}
+                items(groups){(date,_)->val key=date?.toString()?:"unknown";FilterChip(selected=period==key,onClick={period=key},label={Text(date?.format(DateTimeFormatter.ofPattern("LLLL yyyy"))?:stringResource(R.string.unknown_date))})}
+            }
             LazyVerticalGrid(columns=GridCells.Adaptive(115.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                groups.forEach{(date,groupRows)->
+                groups.filter{period==null||period==(it.key?.toString()?:"unknown")}.forEach{(date,groupRows)->
                     item(span={GridItemSpan(maxLineSpan)}){Text(date?.format(DateTimeFormatter.ofPattern("LLLL yyyy"))?:stringResource(R.string.unknown_date),style=MaterialTheme.typography.titleSmall)}
-                    items(groupRows,key={it.id}){row->Box(Modifier.height(110.dp)){Thumbnail(row,Modifier.fillMaxSize().clickable{preview=row});Box(Modifier.align(Alignment.TopEnd)){SmallIcon(Mark.CLOSE,R.string.cancel_mark){c.cancelMark(row)}}}}
+                    items(groupRows,key={it.id}){row->Box(Modifier.height(110.dp)){Thumbnail(row,Modifier.fillMaxSize().clickable(enabled=row.present){preview=row});if(!row.present)Text(stringResource(R.string.limited),Modifier.align(Alignment.BottomCenter),style=MaterialTheme.typography.labelSmall);Box(Modifier.align(Alignment.TopEnd)){SmallIcon(Mark.CLOSE,R.string.cancel_mark){c.cancelMark(row)}}}}
                 }
             }
             Button(onClick={confirm=true},enabled=!c.busy&&rows.any{it.present},modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.confirm_trash))}
@@ -428,10 +468,10 @@ fun bytesText(value:Long?):String?=value?.let{
     }
     if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(R.string.trash_explanation))},confirmButton={TextButton({confirm=false;c.prepareTrash(rows.filter{it.present},native)}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({confirm=false}){Text(stringResource(R.string.cancel))}})
     if(clear)AlertDialog(onDismissRequest={clear=false},text={Text(stringResource(R.string.clear_queue))},confirmButton={TextButton({clear=false;c.clearMarks()}){Text(stringResource(R.string.confirm))}},dismissButton={TextButton({clear=false}){Text(stringResource(R.string.cancel))}})
-    preview?.let{row->AlertDialog(onDismissRequest={preview=null},text={Box(Modifier.height(350.dp)){MediaView(row,c.prefs,c.sessionAudio,{c.sessionAudio=!c.sessionAudio})}},confirmButton={TextButton({preview=null}){Text(stringResource(R.string.back))}})}
+    preview?.let{row->FullscreenPreview(row,c){preview=null}}
 }
 @Composable fun Statistics(c:AppController){
-    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
         Metric(c.lifetime.count{it.sorted}.toString(),stringResource(R.string.sorted),Modifier.fillMaxWidth())
         Metric(c.lifetime.count{it.trashed}.toString(),stringResource(R.string.sent_to_trash),Modifier.fillMaxWidth())
         Row{Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name)}.toString(),stringResource(R.string.photos),Modifier.weight(1f));Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.VIDEO.name||it.kind==Kind.SCREEN_RECORDING.name)}.toString(),stringResource(R.string.videos),Modifier.weight(1f))}

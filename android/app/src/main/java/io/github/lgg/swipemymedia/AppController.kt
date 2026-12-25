@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.runtime.*
 import io.github.lgg.swipemymedia.core.*
@@ -17,7 +18,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.util.UUID
 
-class AppController(application: Application) : AndroidViewModel(application) {
+class AppController(application: Application,private val savedState:SavedStateHandle) : AndroidViewModel(application) {
     val preferences=PreferenceStore(application)
     val completion=CompletionTracker(application)
     private val achievementStore=AchievementStore(application)
@@ -54,11 +55,11 @@ class AppController(application: Application) : AndroidViewModel(application) {
     var skippedIDs by mutableStateOf<List<String>>(emptyList()); private set
     var passSkipped by mutableStateOf(false); private set
     var reviewedSkipped by mutableStateOf<Set<String>>(emptySet());private set
-    var busy by mutableStateOf(false); private set
+    var busy by mutableStateOf(savedState.get<String>("nativeGroup")!=null); private set
     var reviewSorted by mutableStateOf<Catalog?>(null)
     var catalogCompletions by mutableStateOf<List<CatalogCompletionRow>>(emptyList());private set
     var albumPrefs by mutableStateOf<List<AlbumRow>>(emptyList());private set
-    var nativeAlbums by mutableStateOf<List<String>>(emptyList());private set
+    var nativeAlbums by mutableStateOf<List<MediaStoreLibrary.NativeAlbum>>(emptyList());private set
     var celebrate by mutableStateOf(false)
     var story by mutableStateOf(false)
     var stopStoryPrompt by mutableStateOf(false)
@@ -66,19 +67,26 @@ class AppController(application: Application) : AndroidViewModel(application) {
     private var scan:Job?=null
     private var observer:DbObserver?=null
     private var refreshDelay:Job?=null
-    private var nativeRequest:NativeRequest?=null
+    private var refreshRequested=false
+    private var indexHide:Job?=null
+    var discovered by mutableIntStateOf(0);private set
+    var indexStatus by mutableStateOf(false);private set
+    var indexDone by mutableStateOf(false);private set
     val currentSource get()=Source(prefs.source,prefs.recursive,prefs.sourceVolume)
     val activeRows get()=rows.filter{currentSource.contains(it)}
     val media get()=MediaRules.eligible(activeRows.map{it.media(prefs.systemFavorites)},prefs.eligibility)
     val scopedMedia get()=MediaRules.eligible(media,prefs.eligibility,scope)
     val catalogs get()=Catalogs.ordered(Catalogs.build(namespace(),scopedMedia,prefs.mode,batches),prefs.catalogOrder)
     val current get():AssetRow? {
-        val known=rows.associateBy{it.id}
+        val eligible=scopedMedia.mapTo(HashSet()){it.id}
+        val known=rows.filter{it.id in eligible}.associateBy{it.id}
         return queueIDs.firstNotNullOfOrNull{ id ->
             if((!passSkipped && id in skippedIDs)||(passSkipped&&id in reviewedSkipped)) null else known[id]?.takeIf{it.present && it.decision==Decision.UNSORTED.name}
         }
     }
-    private fun namespace()="${prefs.sourceVolume}:${prefs.source}:${prefs.recursive}:${scope.name}:${prefs.batchSize}"
+    private fun sourceNamespace()="${prefs.sourceVolume}:${prefs.source}:${prefs.recursive}:${scope.name}"
+    private fun namespace()=sourceNamespace()+if(prefs.mode==Mode.BATCH)":batch:${prefs.batchSize}"else ""
+    fun shuffleCatalog()=Catalog(sourceNamespace()+"/shuffle","shuffle",scopedMedia)
     init {
         viewModelScope.launch { state.dao.observeAssets().collect { rows=it; updateBatches() } }
         viewModelScope.launch { state.dao.observePending().collect { pending=it } }
@@ -89,7 +97,7 @@ class AppController(application: Application) : AndroidViewModel(application) {
     }
     fun checkCompletion(credible:Boolean){
         val progress=MediaRules.progress(media,pending.size,scanComplete,credible&&adequateAccess)
-        if(completion.check(prefs.sourceVolume+":"+prefs.source,progress,credible&&adequateAccess&&scanComplete) ){updateAchievements();if(prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}}
+        if(completion.check(prefs.sourceVolume+":"+prefs.source+":"+prefs.recursive,progress,credible&&adequateAccess&&scanComplete) ){updateAchievements();if(prefs.congratulations){celebrate=true;if(prefs.stories){storyOffers=completion.recordOffer();if(storyOffers==2)stopStoryPrompt=true}}}
     }
     fun offerStory(){
         story=true;celebrate=false
@@ -100,40 +108,43 @@ class AppController(application: Application) : AndroidViewModel(application) {
             val next=update(old); preferences.write(next); prefs=next
             if(old.audio!=next.audio) sessionAudio=next.audio
             if(old.notificationEnabled!=next.notificationEnabled||old.notificationThreshold!=next.notificationThreshold||old.notificationFrequencyDays!=next.notificationFrequencyDays||old.notificationMinute!=next.notificationMinute)ReminderSchedule.configure(getApplication(),next)
-            if(old.source!=next.source || old.sourceVolume!=next.sourceVolume || old.recursive!=next.recursive){scan?.cancel();scan=null;refresh()}
+            if(old.source!=next.source || old.sourceVolume!=next.sourceVolume || old.recursive!=next.recursive){scan?.cancel();scan=null;scanComplete=false;refresh()}
             viewModelScope.launch { updateBatches() }
         } catch (_:Exception){problem=R.string.error_settings}
     }
     fun refresh() {
-        if(scan?.isActive==true)return
+        if(busy||scan?.isActive==true){refreshRequested=true;return}
         scan=viewModelScope.launch {
-            syncing=true;scanComplete=false;indexed=0
+            syncing=true;scanComplete=false;indexed=0;discovered=0;indexDone=false
             try {
+                recoverInterrupted()
                 val source=currentSource
-                val previous=state.dao.presentAssets().filter{source.contains(it)}.associateBy{it.id}
+                val previous=state.dao.trackedAssets().filter{source.contains(it)||it.decision==Decision.PENDING.name}.associateBy{it.id}
                 val seen=HashSet<String>()
-                library.enumerate(source){batch,count->
-                    state.reconcile(batch)
+                var changed=0
+                val first=previous.isEmpty()
+                library.enumerate(source,onDiscovered={total->withContext(Dispatchers.Main){discovered=total;if(first&&total>0)indexStatus=true}}){batch,count->
+                    changed+=state.reconcile(batch)
                     seen.addAll(batch.map{it.id})
-                    withContext(Dispatchers.Main){indexed=count}
+                    withContext(Dispatchers.Main){indexed=count;if(changed>0)indexStatus=true}
                 }
+                check(currentSource==source)
                 for(id in previous.keys-seen){
                     val old=previous.getValue(id)
-                    if(adequateAccess){
+                    if(adequateAccess&&library.volumeAvailable(old.id.substringBefore(':'))){
                         val observed=library.observeAsset(old)
-                        when{
-                            observed.trashed -> state.dao.upsertAsset(old.copy(present=false,decision=Decision.UNSORTED.name,trashPrior=null,confirmedTrash=true))
-                            !observed.exists -> state.dao.upsertAsset(old.copy(present=false,decision=Decision.UNSORTED.name,trashPrior=null))
-                            observed.path!=null -> state.dao.upsertAsset(old.copy(source=observed.path,present=true))
-                            else -> state.dao.markUnavailable(listOf(id))
-                        }
-                    }else state.dao.markUnavailable(listOf(id))
+                        state.reconcileMissing(id,observed.exists,observed.trashed,observed.path,observed.hidden,true)
+                        if(!observed.exists||observed.trashed||observed.hidden||observed.path!=old.source){changed++;indexStatus=true}
+                    }else state.reconcileMissing(id,false,false,null,false,false)
                 }
                 scanComplete=true
-            } catch(_:SecurityException){problem=R.string.error_access}
+                if(first||changed>0){discovered=indexed;indexDone=true;indexStatus=true;indexHide?.cancel();indexHide=viewModelScope.launch{delay(60_000);indexStatus=false}}
+            } catch(_:SecurityException){problem=R.string.error_access;indexStatus=false}
               catch(e:CancellationException){throw e}
-              catch(_:Exception){problem=R.string.error_scan}
-            finally{syncing=false}
+              catch(_:Exception){problem=R.string.error_scan;indexStatus=false}
+            finally{syncing=false
+                if(refreshRequested&&!busy){refreshRequested=false;viewModelScope.launch{yield();refresh()}}
+            }
         }
     }
     fun observe() {
@@ -165,17 +176,17 @@ class AppController(application: Application) : AndroidViewModel(application) {
                 val eligible=MediaRules.ordered(catalog.assets.filter{it.decision==Decision.UNSORTED},if(shuffle)Order.RANDOM else prefs.assetOrder,System.nanoTime()).map{it.id}
                 val frozen=catalog.titleKey=="top" || shuffle
                 val initial=stored.filterNot{it.skipped}.map{it.assetId}
-                val current=rows.associate{it.id to it.media(prefs.systemFavorites)}
+                val current=scopedMedia.associateBy{it.id}
                 val remaining=stored.any{current[it.assetId]?.decision==Decision.UNSORTED}
-                val snapshot=if(frozen && remaining) stored.map{it.assetId} else if(frozen) eligible else (initial+eligible).distinct()
+                val snapshot=(if(frozen && remaining) stored.map{it.assetId} else if(frozen) eligible else (initial+eligible).distinct()).filter{it in current}
                 if(!remaining && frozen)state.dao.clearQueue(catalog.id)
-                val skip=if(!remaining && frozen)emptyList()else stored.filter{it.skipped}.map{it.assetId}
+                val skip=if(!remaining && frozen)emptyList()else stored.filter{it.skipped&&it.assetId in current}.map{it.assetId}
                 snapshot.forEachIndexed{index,id->if(id !in skip)state.dao.upsertQueue(QueueRow(catalog.id,id,index.toLong(),false))}
                 queueIDs=MediaRules.queue(snapshot,skip,current)
                 skippedIDs=skip;reviewedSkipped=stored.filter{it.reviewed}.mapTo(HashSet()){it.assetId}
                 passSkipped=remaining && state.dao.session(catalog.id)?.reviewing==true
                 if(!remaining)state.dao.upsertSession(QueueSessionRow(catalog.id,false))
-                activeCatalog=catalog
+                activeCatalog=if(frozen&&remaining)catalog.copy(assets=snapshot.mapNotNull{current[it]})else catalog
             } catch(_:Exception){problem=R.string.error_state}
         }
     }
@@ -209,150 +220,195 @@ class AppController(application: Application) : AndroidViewModel(application) {
             finally{busy=false}
         }
     }
-    fun commitAnalysis(trash:Set<String>,keep:Set<String>){
-        viewModelScope.launch {
-            if(busy)return@launch
-            busy=true
-            try {
-                for(id in keep-trash) if(state.dao.asset(id)?.decision==Decision.UNSORTED.name)state.commit(id,Action.KEEP)
-                for(id in trash) if(state.dao.asset(id)?.decision==Decision.UNSORTED.name)state.commit(id,Action.TRASH)
-            }catch(_:Exception){problem=R.string.error_state}
-            finally{busy=false}
-        }
+    suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>):Boolean{
+        if(busy)return false
+        busy=true
+        return try{
+            state.commitAnalysis(trash,keep,revisions);true
+        }catch(_:Exception){problem=R.string.error_state;false}
+        finally{busy=false}
     }
     fun resetSorting(ids:Set<String>){viewModelScope.launch{try{state.resetSorting(ids)}catch(_:Exception){problem=R.string.error_state}}}
     fun completeCatalog(){
         val catalog=activeCatalog ?: return
-        if(catalog.assets.isNotEmpty()&&queueIDs.none{id->rows.any{it.id==id&&it.decision==Decision.UNSORTED.name}}){
+        if(catalog.assets.isNotEmpty()&&scanComplete&&adequateAccess&&queueIDs.none{id->rows.any{it.id==id&&it.decision==Decision.UNSORTED.name}}){
             viewModelScope.launch{state.dao.completeCatalog(CatalogCompletionRow(catalog.id,System.currentTimeMillis()))}
         }
     }
     fun clearMarks(){viewModelScope.launch{try{for(row in pending)state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
-    fun loadAlbums(){viewModelScope.launch{try{nativeAlbums=library.albums(current?.id?.substringBefore(':')?:prefs.sourceVolume)}catch(_:Exception){problem=R.string.error_access}}}
+    fun loadAlbums(){val row=current?:return;viewModelScope.launch{try{nativeAlbums=library.albums(row.id.substringBefore(':'),row.media(prefs.systemFavorites).video)}catch(_:Exception){problem=R.string.error_access}}}
     fun pinAlbum(id:String){viewModelScope.launch{val old=state.dao.album(id)?:AlbumRow(id);state.dao.upsertAlbum(old.copy(pinned=!old.pinned))}}
     fun cancelMark(row:AssetRow){viewModelScope.launch{try{state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
-    fun undo(launch: (PendingIntent)->Unit) {
+    fun undo(launch:(PendingIntent)->Unit){
         if(busy)return
         viewModelScope.launch {
+            busy=true
             try{
-                val latest=state.dao.latestHistory() ?: return@launch
+                val latest=state.dao.latestHistory()?:return@launch
                 if(latest.native){
-                    val row=state.dao.asset(latest.assetId) ?: error("Asset unavailable")
-                    require(row.present && !row.confirmedTrash)
-                    busy=true
-                    when(latest.action) {
+                    val row=requireNotNull(state.dao.asset(latest.assetId))
+                    require(row.present&&!row.confirmedTrash)
+                    stopScanForNative()
+                    when(latest.action){
                         Action.FAVORITE.name -> {
-                            require(library.verifiedFavorite(row) == !latest.oldNativeFavorite)
-                            val ids=prepare(listOf(row),"undoFavorite",latest.oldNativeFavorite.toString())
-                            nativeRequest=NativeRequest("undoFavorite",listOf(row),ids,undo=latest)
-                            launch(library.requestFavorite(row,latest.oldNativeFavorite))
+                            require(library.verifiedFavorite(row)==!latest.oldNativeFavorite)
+                            startNative(listOf(row),"undoFavorite",latest.oldNativeFavorite.toString(),latest,launch){library.requestFavorite(row,latest.oldNativeFavorite)}
                         }
                         Action.ALBUM.name -> {
                             val original=requireNotNull(state.dao.getOperation(requireNotNull(latest.nativeOperationId)))
-                            require(original.state=="confirmed" && row.source==original.expected)
-                            val ids=prepare(listOf(row),"undoMove",latest.oldSource)
-                            nativeRequest=NativeRequest("undoMove",listOf(row),ids,latest.oldSource,latest)
-                            launch(library.requestWrite(row))
+                            require(original.state=="confirmed"&&library.observeAsset(row).path==original.expected)
+                            startNative(listOf(row),"undoMove",latest.oldSource,latest,launch){library.requestWrite(row)}
                         }
                         else -> error("Unknown reversal")
                     }
                     return@launch
                 }
-                state.undoLocal(latest)
-                if(latest.catalog==activeCatalog?.id){
-                    val queue=state.dao.queue(latest.catalog!!)
-                    skippedIDs=queue.filter{it.skipped}.map{it.assetId};reviewedSkipped=queue.filter{it.reviewed}.mapTo(HashSet()){it.assetId}
-                    queueIDs=listOf(latest.assetId)+queueIDs.filterNot{it==latest.assetId}
-                }
-            }catch(_:Exception){busy=false;nativeRequest=null;problem=R.string.error_native_undo}
+                state.undoLocal(latest);restoreQueue(latest)
+            }catch(_:Exception){failPrepared();problem=R.string.error_native_undo}
+            finally{if(savedState.get<String>("nativeGroup")==null){busy=false;refresh()}}
         }
     }
-    private data class NativeRequest(val action:String,val rows:List<AssetRow>,val operations:Map<String,String>,val destination:String?=null,val undo:HistoryRow?=null)
-    fun prepareTrash(items:List<AssetRow>,launch:(PendingIntent)->Unit) {
-        if(busy || items.isEmpty())return
+    private suspend fun restoreQueue(latest:HistoryRow){
+        if(latest.catalog==activeCatalog?.id&&latest.catalog!=null){
+            val queue=state.dao.queue(latest.catalog)
+            skippedIDs=queue.filter{it.skipped}.map{it.assetId};reviewedSkipped=queue.filter{it.reviewed}.mapTo(HashSet()){it.assetId}
+            queueIDs=listOf(latest.assetId)+queueIDs.filterNot{it==latest.assetId}
+        }
+    }
+    private suspend fun stopScanForNative(){scan?.cancelAndJoin();scan=null;refreshRequested=false}
+    fun prepareTrash(items:List<AssetRow>,launch:(PendingIntent)->Unit){
+        if(busy||items.isEmpty())return
         viewModelScope.launch {
             busy=true
-            try {
-                val ids=prepare(items,"trash","true")
-                nativeRequest=NativeRequest("trash",items,ids)
-                launch(library.requestTrash(items))
-            }catch(_:Exception){busy=false;nativeRequest=null;problem=R.string.error_native}
+            try{
+                stopScanForNative()
+                val valid=items.map{requireNotNull(state.dao.asset(it.id))}.filter{it.present&&it.decision==Decision.PENDING.name}
+                require(valid.size==items.size&&valid.all{library.observeAsset(it).let{obs->obs.exists&&!obs.trashed&&!obs.hidden}})
+                startNative(valid,"trash","true",null,launch){library.requestTrash(valid)}
+            }catch(_:Exception){failPrepared();busy=false;problem=R.string.error_native;refresh()}
         }
     }
-    fun prepareFavorite(row:AssetRow,launch:(PendingIntent)->Unit) {
+    fun prepareFavorite(row:AssetRow,launch:(PendingIntent)->Unit){
         if(busy)return
         viewModelScope.launch {
             busy=true
             try{
-                val desired=!row.nativeFavorite
-                val ids=prepare(listOf(row),"favorite",desired.toString())
-                nativeRequest=NativeRequest("favorite",listOf(row),ids)
-                launch(library.requestFavorite(row,desired))
-            }catch(_:Exception){busy=false;nativeRequest=null;problem=R.string.error_native}
+                stopScanForNative()
+                val status=requireNotNull(library.verifiedFavorite(row))
+                val desired=!status
+                val actual=row.copy(nativeFavorite=status)
+                startNative(listOf(actual),"favorite",desired.toString(),null,launch){library.requestFavorite(actual,desired)}
+            }catch(_:Exception){failPrepared();busy=false;problem=R.string.error_native;refresh()}
         }
     }
-    fun prepareMove(row:AssetRow,destination:String,launch:(PendingIntent)->Unit) {
+    fun prepareMove(row:AssetRow,destination:String,launch:(PendingIntent)->Unit){
         if(busy)return
         viewModelScope.launch {
             busy=true
-            try {
-                val ids=prepare(listOf(row),"move",destination)
-                nativeRequest=NativeRequest("move",listOf(row),ids,destination)
-                if(row.source==destination)nativeResult(true) else launch(library.requestWrite(row))
-            }catch(_:Exception){busy=false;nativeRequest=null;problem=R.string.error_native}
+            try{
+                stopScanForNative()
+                val observation=library.observeAsset(row)
+                require(observation.exists&&!observation.trashed&&!observation.hidden)
+                val actual=row.copy(source=requireNotNull(observation.path))
+                require(Source(destination).relativePath==destination)
+                if(actual.source==destination){
+                    prepare(listOf(actual),"move",destination,null);nativeResult(true)
+                }else startNative(listOf(actual),"move",destination,null,launch){library.requestWrite(actual)}
+            }catch(_:Exception){failPrepared();busy=false;problem=R.string.error_native;refresh()}
         }
     }
-    private suspend fun prepare(items:List<AssetRow>,kind:String,target:String):Map<String,String> =
-        items.associate{row->
-            val id=UUID.randomUUID().toString()
-            state.dao.operation(OperationRow(id,row.id,kind,target,when(kind){"move"->row.source;"favorite"->row.nativeFavorite.toString();else->"false"}))
-            row.id to id
+    private suspend fun prepare(items:List<AssetRow>,kind:String,target:String,undo:HistoryRow?):String{
+        val group=UUID.randomUUID().toString()
+        val ops=items.map{row->
+            OperationRow(UUID.randomUUID().toString(),row.id,kind,target,when(kind){"move","undoMove"->row.source;"favorite","undoFavorite"->row.nativeFavorite.toString();else->"false"},
+                groupId=group,catalog=activeCatalog?.id,favoriteCounts=prefs.favoriteCounts,undoSeq=undo?.seq)
         }
-    fun nativeResult(accepted:Boolean) {
-        val request=nativeRequest ?: return
-        nativeRequest=null
+        check(ops.isNotEmpty())
+        state.dao.operations(ops)
+        savedState["nativeGroup"]=group
+        return group
+    }
+    private suspend fun startNative(items:List<AssetRow>,kind:String,target:String,undo:HistoryRow?,launch:(PendingIntent)->Unit,request:()->PendingIntent){
+        prepare(items,kind,target,undo)
+        launch(request())
+    }
+    private suspend fun failPrepared(){
+        val group=savedState.get<String>("nativeGroup")?:return
+        val pending=state.dao.unfinishedOperations().filter{it.groupId==group&&it.state=="prepared"}
+        if(pending.isNotEmpty())state.dao.operations(pending.map{it.copy(state="failed")})
+        savedState.remove<String>("nativeGroup")
+    }
+    private var nativeResultInFlight=false
+    fun onForeground(){
+        if(savedState.get<String>("nativeGroup")!=null&&!nativeResultInFlight){
+            val group=savedState.get<String>("nativeGroup")
+            viewModelScope.launch{delay(1500);if(savedState.get<String>("nativeGroup")==group&&!nativeResultInFlight){savedState.remove<String>("nativeGroup");busy=false;refresh()}}
+        }else refresh()
+    }
+    fun nativeResult(accepted:Boolean){
+        val group=savedState.get<String>("nativeGroup")?:return
+        nativeResultInFlight=true
         viewModelScope.launch {
-            try {
-                for(row in request.rows){
-                    val op=requireNotNull(state.dao.getOperation(request.operations.getValue(row.id)))
-                    if(!accepted){state.dao.operation(op.copy(state="cancelled"));continue}
-                    when(request.action){
-                        "trash" -> if(library.verifyTrash(row))state.recordNativeTrash(op.id,row.id) else {
-                            state.dao.operation(op.copy(state="failed"));problem=R.string.error_native
-                        }
-                        "favorite" -> {
-                            val value=library.verifiedFavorite(row)
-                            if(value==null || value==row.nativeFavorite){state.dao.operation(op.copy(state="failed"));problem=R.string.error_native}
-                            else {
-                                state.commit(row.id,Action.FAVORITE,activeCatalog?.id,prefs.favoriteCounts,true,value,nativeOperationId=op.id)
-                                haptic(Action.FAVORITE)
-                            }
-                        }
-                        "undoFavorite" -> {
-                            val h=requireNotNull(request.undo)
-                            val value=library.verifiedFavorite(row)
-                            if(value==h.oldNativeFavorite){state.finishNativeUndo(h,verifiedFavorite=value);state.dao.operation(op.copy(state="confirmed"))}
-                            else{state.dao.operation(op.copy(state="failed"));problem=R.string.error_native_undo}
-                        }
-                        "undoMove" -> {
-                            val h=requireNotNull(request.undo)
-                            if(library.moveAfterGrant(row,h.oldSource)){state.finishNativeUndo(h,verifiedSource=h.oldSource);state.dao.operation(op.copy(state="confirmed"))}
-                            else{state.dao.operation(op.copy(state="failed"));problem=R.string.error_native_undo}
-                        }
-                        "move" -> {
-                            val destination=requireNotNull(request.destination)
-                            if(library.moveAfterGrant(row,destination)){
-                                state.commit(row.id,Action.ALBUM,activeCatalog?.id,nativeVerified=true,newSource=destination,nativeOperationId=op.id)
-                                haptic(Action.ALBUM)
-                                val old=state.dao.album(destination) ?: AlbumRow(destination)
-                                state.dao.upsertAlbum(old.copy(used=System.currentTimeMillis()))
-                                state.dao.operation(op.copy(state="confirmed"))
-                            } else {state.dao.operation(op.copy(state="failed"));problem=R.string.error_native}
-                        }
-                    }
-                }
+            try{
+                val ops=state.dao.unfinishedOperations().filter{it.groupId==group&&it.state=="prepared"}
+                state.dao.operations(ops.map{it.copy(state=if(accepted)"accepted"else"cancelled")})
+                savedState.remove<String>("nativeGroup")
+                if(accepted)for(op in ops)applyAccepted(op.copy(state="accepted"),live=true)
             }catch(_:Exception){problem=R.string.error_native}
-            finally{busy=false;refresh()}
+            finally{savedState.remove<String>("nativeGroup");nativeResultInFlight=false;busy=false;refresh()}
+        }
+    }
+    // A grant is journaled before any local success. Recovery checks actual state without replaying changes.
+    private suspend fun applyAccepted(op:OperationRow,live:Boolean){
+        val row=state.dao.asset(op.assetId)?:return state.dao.operation(op.copy(state="failed"))
+        try{
+            when(op.kind){
+                "trash" -> {
+                    require(library.verifyTrash(row))
+                    state.recordNativeTrash(op.id,row.id)
+                }
+                "favorite" -> {
+                    val value=op.expected.toBooleanStrict()
+                    require(library.verifiedFavorite(row)==value)
+                    state.commit(row.id,Action.FAVORITE,op.catalog,op.favoriteCounts,true,value,nativeOperationId=op.id)
+                    if(live)haptic(Action.FAVORITE)
+                }
+                "move" -> {
+                    require(if(live)library.moveAfterGrant(row,op.expected)else library.observeAsset(row).let{it.exists&&!it.trashed&&!it.hidden&&it.path==op.expected})
+                    state.commit(row.id,Action.ALBUM,op.catalog,nativeVerified=true,newSource=op.expected,nativeOperationId=op.id)
+                    if(live)haptic(Action.ALBUM)
+                    val albumKey=row.id.substringBefore(':')+":"+op.expected
+                    val old=state.dao.album(albumKey)?:AlbumRow(albumKey)
+                    state.dao.upsertAlbum(old.copy(used=System.currentTimeMillis()))
+                }
+                "undoFavorite" -> {
+                    val h=requireNotNull(state.dao.historyEntry(requireNotNull(op.undoSeq)))
+                    val value=op.expected.toBooleanStrict()
+                    require(library.verifiedFavorite(row)==value)
+                    state.finishNativeUndo(h,verifiedFavorite=value,undoOperationId=op.id);restoreQueue(h)
+                }
+                "undoMove" -> {
+                    val h=requireNotNull(state.dao.historyEntry(requireNotNull(op.undoSeq)))
+                    require(if(live)library.moveAfterGrant(row,op.expected)else library.observeAsset(row).let{it.exists&&!it.trashed&&!it.hidden&&it.path==op.expected})
+                    state.finishNativeUndo(h,verifiedSource=op.expected,undoOperationId=op.id);restoreQueue(h)
+                }
+                else -> error("Unknown native operation")
+            }
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){
+            // A confirmed transaction must not be overwritten by a subsequent nonessential failure.
+            if(state.dao.getOperation(op.id)?.state=="accepted")state.dao.operation(op.copy(state="failed"))
+            problem=if(op.kind.startsWith("undo"))R.string.error_native_undo else R.string.error_native
+        }
+    }
+    private suspend fun recoverInterrupted(){
+        val current=savedState.get<String>("nativeGroup")
+        for(op in state.dao.unfinishedOperations()){
+            if(op.state=="accepted"){
+                if(adequateAccess)applyAccepted(op,live=false)
+            }else if(op.groupId!=current){
+                state.dao.operation(op.copy(state="interrupted"));problem=R.string.error_interrupted
+            }
         }
     }
 }

@@ -25,11 +25,15 @@ class MediaStoreLibrary(private val context: Context) {
     private val resolver: ContentResolver get() = context.contentResolver
     private fun isVideo(type: Int) = type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
 
-    suspend fun enumerate(source: Source, onBatch: suspend (List<AssetRow>, Int) -> Unit): Int = withContext(Dispatchers.IO) {
+    fun volumeAvailable(volume:String)=volume in MediaStore.getExternalVolumeNames(context)
+    suspend fun enumerate(source: Source,onDiscovered:suspend (Int)->Unit={}, onBatch: suspend (List<AssetRow>, Int) -> Unit): Int = withContext(Dispatchers.IO) {
         var processed=0
         val projection = arrayOf(MC._ID, MC.RELATIVE_PATH, MC.DISPLAY_NAME, MC.MIME_TYPE, MC.DATE_TAKEN, MC.DATE_ADDED,
             MC.SIZE, MC.GENERATION_MODIFIED, MC.IS_FAVORITE, MediaStore.Files.FileColumns.MEDIA_TYPE)
-        for (volume in MediaStore.getExternalVolumeNames(context).filter { source.volume==null||it==source.volume }.sorted()) {
+        val volumes=MediaStore.getExternalVolumeNames(context).filter { source.volume==null||it==source.volume }.sorted()
+        require(volumes.isNotEmpty()) { "Selected media volume is unavailable" }
+        var discovered=0
+        for (volume in volumes) {
             val uri = MediaStore.Files.getContentUri(volume)
             // Escape the LIKE wildcard metacharacters, including a literal backslash.
             val escaped = source.relativePath.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")
@@ -40,6 +44,7 @@ class MediaStoreLibrary(private val context: Context) {
                 MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
             val cursor = resolver.query(uri,projection,where,args,"${MC._ID} ASC") ?: error("Media index unavailable")
             cursor.use {
+                discovered+=it.count;onDiscovered(discovered)
                 val batch=ArrayList<AssetRow>(256)
                 while(it.moveToNext()) {
                     coroutineContext.ensureActive()
@@ -69,21 +74,35 @@ class MediaStoreLibrary(private val context: Context) {
         processed
     }
 
-    suspend fun albums(selectedVolume:String):List<String> = withContext(Dispatchers.IO){
-        val directories=linkedSetOf<String>()
+    data class NativeAlbum(val volume:String,val path:String,val cover:AssetRow?,val count:Int){
+        val id get()=volume+":"+path
+        val title get()=path.trimEnd('/').substringAfterLast('/')
+    }
+    suspend fun albums(selectedVolume:String,video:Boolean):List<NativeAlbum> = withContext(Dispatchers.IO){
+        val directories=linkedMapOf<String,NativeAlbum>()
         val kind=MediaStore.Files.FileColumns.MEDIA_TYPE
+        val allowed=if(video)listOf("DCIM/","Movies/","Pictures/")else listOf("DCIM/","Pictures/")
         for(volume in MediaStore.getExternalVolumeNames(context).filter{it==selectedVolume}){
-            resolver.query(MediaStore.Files.getContentUri(volume),arrayOf(MC.RELATIVE_PATH),
+            resolver.query(MediaStore.Files.getContentUri(volume),arrayOf(MC.RELATIVE_PATH,MC._ID,MC.DISPLAY_NAME,MC.MIME_TYPE,MC.DATE_ADDED,kind,MC.SIZE,MC.GENERATION_MODIFIED),
                 "($kind = ? OR $kind = ?) AND ${MC.IS_TRASHED}=0 AND ${MC.IS_PENDING}=0",
-                arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()),null)?.use{cursor->
+                arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()),"${MC.DATE_ADDED} DESC")?.use{cursor->
                 while(cursor.moveToNext()){
                     coroutineContext.ensureActive()
-                    val path=cursor.getString(0) ?: continue
-                    if(path.endsWith("/")&&!path.split('/').any{it.startsWith(".")}&&(path.startsWith("DCIM/")||path.startsWith("Pictures/")||path.startsWith("Movies/")))directories.add(path)
+                    val path=cursor.getString(0)?:continue
+                    val name=cursor.getString(2)?:""
+                    if(!path.endsWith("/")||path.split('/').any{it.startsWith(".")}||name.startsWith(".")||allowed.none{path.startsWith(it)})continue
+                    val prior=directories[path]
+                    if(prior!=null){directories[path]=prior.copy(count=prior.count+1);continue}
+                    val id=cursor.getLong(1)
+                    val added=cursor.getLong(4)
+                    val isVideo=isVideo(cursor.getInt(5))
+                    val itemUri=ContentUris.withAppendedId(if(isVideo)MediaStore.Video.Media.getContentUri(volume)else MediaStore.Images.Media.getContentUri(volume),id)
+                    val row=AssetRow("$volume:$id:$added",itemUri.toString(),path,name,cursor.getString(3)?:"",if(isVideo)Kind.VIDEO.name else Kind.PHOTO.name,null,added,cursor.getLong(6).takeIf{!cursor.isNull(6)},cursor.getLong(7).takeIf{!cursor.isNull(7)})
+                    directories[path]=NativeAlbum(volume,path,row,1)
                 }
             }
         }
-        directories.toList()
+        directories.values.toList()
     }
 
     // Only the system-owned trash request is used; there is deliberately no permanent-delete API.
@@ -96,40 +115,33 @@ class MediaStoreLibrary(private val context: Context) {
     fun requestWrite(row: AssetRow): PendingIntent =
         MediaStore.createWriteRequest(resolver,listOf(Uri.parse(row.uri)))
 
-    data class Observation(val exists:Boolean,val trashed:Boolean,val path:String?)
+    data class Observation(val exists:Boolean,val trashed:Boolean,val path:String?,val hidden:Boolean=false,val favorite:Boolean?=null)
     suspend fun observeAsset(row:AssetRow):Observation = withContext(Dispatchers.IO){
         val params=android.os.Bundle().apply{putInt(MediaStore.QUERY_ARG_MATCH_TRASHED,MediaStore.MATCH_INCLUDE);putInt(MediaStore.QUERY_ARG_MATCH_PENDING,MediaStore.MATCH_INCLUDE)}
-        val cursor=resolver.query(Uri.parse(row.uri),arrayOf(MC.IS_TRASHED,MC.RELATIVE_PATH,MC.DATE_ADDED),params,null)?:error("Media index unavailable")
+        val cursor=resolver.query(Uri.parse(row.uri),arrayOf(MC.IS_TRASHED,MC.RELATIVE_PATH,MC.DATE_ADDED,MC.DISPLAY_NAME,MC.IS_FAVORITE,MC.IS_PENDING),params,null)?:error("Media index unavailable")
         cursor.use {
             if(!it.moveToFirst())Observation(false,false,null)
             else if(row.added!=null&&!it.isNull(2)&&row.added!=it.getLong(2))Observation(false,false,null)
-            else Observation(true,it.getInt(0)==1,it.getString(1))
+            else {
+                val path=it.getString(1)
+                val hidden=it.getInt(5)==1||path?.split('/')?.any{part->part.startsWith(".")}==true||it.getString(3)?.startsWith(".")==true
+                Observation(true,it.getInt(0)==1,path,hidden,it.getInt(4)==1)
+            }
         }
     }
 
-    suspend fun verifyTrash(row: AssetRow): Boolean = withContext(Dispatchers.IO) {
-        val params=android.os.Bundle().apply {
-            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
-        }
-        resolver.query(Uri.parse(row.uri),arrayOf(MediaStore.MediaColumns.IS_TRASHED),params,null)?.use {
-            it.moveToFirst() && it.getInt(0)==1
-        } ?: false
-    }
-    suspend fun verifiedFavorite(row: AssetRow): Boolean? = withContext(Dispatchers.IO) {
-        resolver.query(Uri.parse(row.uri),arrayOf(MediaStore.MediaColumns.IS_FAVORITE),null,null,null)?.use {
-            if(it.moveToFirst()) it.getInt(0)==1 else null
-        }
-    }
+    suspend fun verifyTrash(row:AssetRow):Boolean=observeAsset(row).let{it.exists&&it.trashed}
+    suspend fun verifiedFavorite(row:AssetRow):Boolean?=observeAsset(row).let{if(it.exists&&!it.trashed&&!it.hidden)it.favorite else null}
     suspend fun moveAfterGrant(row: AssetRow,destination:String): Boolean = withContext(Dispatchers.IO) {
         val normalized=Source(destination).relativePath
         val uri=Uri.parse(row.uri)
-        if(row.source!=normalized) {
+        val observed=observeAsset(row)
+        if(!observed.exists||observed.trashed||observed.hidden)return@withContext false
+        if(observed.path!=normalized) {
             val values=ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH,normalized) }
             if(resolver.update(uri,values,null,null)!=1) return@withContext false
         }
-        resolver.query(uri,arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),null,null,null)?.use {
-            it.moveToFirst() && it.getString(0)==normalized
-        } ?: false
+        observeAsset(row).let{it.exists&&!it.trashed&&!it.hidden&&it.path==normalized}
     }
 
     data class Digest(val sha256:String,val bytes:Long)

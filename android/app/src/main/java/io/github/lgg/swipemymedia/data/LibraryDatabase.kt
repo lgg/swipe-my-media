@@ -67,7 +67,11 @@ data class OperationRow(
     val expected: String,
     val prior: String,
     val state: String = "prepared",
-    val created: Long = System.currentTimeMillis()
+    val created: Long = System.currentTimeMillis(),
+    val groupId:String = id,
+    val catalog:String? = null,
+    val favoriteCounts:Boolean = false,
+    val undoSeq:Long? = null
 )
 @Entity(tableName="analysis_cache")
 data class AnalysisCacheRow(@PrimaryKey val assetId:String,val revision:Long,val digest:String?=null,val verifiedBytes:Long?=null,val perceptual:Long?=null)
@@ -86,6 +90,9 @@ interface LibraryDao {
     suspend fun presentAssets(): List<AssetRow>
     @Query("SELECT * FROM assets WHERE id = :id")
     suspend fun asset(id: String): AssetRow?
+    @Query("SELECT * FROM assets WHERE id IN (:ids)") suspend fun assets(ids:List<String>):List<AssetRow>
+    @Query("SELECT * FROM assets WHERE present=1 OR decision='PENDING'") suspend fun trackedAssets():List<AssetRow>
+    @Upsert suspend fun upsertAssets(rows:List<AssetRow>)
     @Query("SELECT * FROM assets WHERE decision = 'PENDING' AND confirmedTrash = 0 ORDER BY created DESC")
     fun observePending(): Flow<List<AssetRow>>
     @Query("SELECT * FROM assets WHERE decision = 'PENDING' AND confirmedTrash = 0")
@@ -120,8 +127,10 @@ interface LibraryDao {
     suspend fun batches(namespace: String): List<BatchRow>
     @Upsert suspend fun upsertBatches(rows: List<BatchRow>)
     @Upsert suspend fun operation(row: OperationRow)
-    @Query("SELECT * FROM operations WHERE state = 'prepared' ORDER BY created")
+    @Query("SELECT * FROM operations WHERE state IN ('prepared','accepted') ORDER BY created,id")
     suspend fun unfinishedOperations(): List<OperationRow>
+    @Upsert suspend fun operations(rows:List<OperationRow>)
+    @Query("SELECT * FROM history WHERE seq=:seq") suspend fun historyEntry(seq:Long):HistoryRow?
     @Query("SELECT * FROM operations WHERE id = :id")
     suspend fun getOperation(id: String): OperationRow?
     @Query("SELECT * FROM analysis_cache WHERE assetId=:id AND revision=:revision") suspend fun analysis(id:String,revision:Long):AnalysisCacheRow?
@@ -149,22 +158,32 @@ abstract class LibraryDatabase : RoomDatabase() {
 
 class LibraryState(private val db: LibraryDatabase) {
     val dao = db.library()
-    suspend fun reconcile(discovered: List<AssetRow>, confirmedActiveIds: Set<String> = emptySet()) = db.withTransaction {
-        for (incoming in discovered) {
-            val old = dao.asset(incoming.id)
-            val row = if (old == null) incoming else incoming.copy(
-                decision = if (old.confirmedTrash) Decision.UNSORTED.name else old.decision,
-                localFavorite = old.localFavorite,
-                confirmedTrash = false,
-                trashPrior = if (old.confirmedTrash) null else old.trashPrior
-            )
-            dao.upsertAsset(row)
+    suspend fun reconcile(discovered: List<AssetRow>, confirmedActiveIds: Set<String> = emptySet()):Int = db.withTransaction {
+        val existing=discovered.map{it.id}.chunked(400).flatMap{dao.assets(it)}.associateBy{it.id}
+        val changed=discovered.mapNotNull { incoming ->
+            val old=existing[incoming.id]
+            val row=if(old==null) incoming else incoming.copy(
+                decision=if(old.confirmedTrash)Decision.UNSORTED.name else old.decision,
+                localFavorite=old.localFavorite, confirmedTrash=false,
+                trashPrior=if(old.confirmedTrash)null else old.trashPrior)
+            row.takeUnless{it==old}
         }
-        // Only a positively confirmed complete source scan may mark these records absent.
-        val seen = discovered.mapTo(HashSet()) { it.id }
-        confirmedActiveIds.filterNot { id -> id in seen }.chunked(500).forEach {
-            if (it.isNotEmpty()) dao.markUnavailable(it)
+        if(changed.isNotEmpty())dao.upsertAssets(changed)
+        val seen=discovered.mapTo(HashSet()){it.id}
+        confirmedActiveIds.filterNot{it in seen}.chunked(400).forEach{if(it.isNotEmpty())dao.markUnavailable(it)}
+        changed.size
+    }
+    suspend fun reconcileMissing(id:String,exists:Boolean,trashed:Boolean,path:String?,hidden:Boolean,completeAccess:Boolean)=db.withTransaction{
+        val old=dao.asset(id)?:return@withTransaction
+        val row=when{
+            !completeAccess -> old.copy(present=false)
+            trashed -> old.copy(present=false,decision=Decision.UNSORTED.name,trashPrior=null,confirmedTrash=true)
+            !exists -> old.copy(present=false,decision=Decision.UNSORTED.name,trashPrior=null)
+            hidden -> old.copy(present=false)
+            path!=null -> old.copy(source=path,present=true)
+            else -> old.copy(present=false)
         }
+        if(row!=old)dao.upsertAsset(row)
     }
     suspend fun commit(id: String, action: Action, catalog: String? = null, favoriteCounts: Boolean = false,
                        nativeVerified: Boolean = false, newNativeFavorite: Boolean? = null, newSource: String? = null, nativeOperationId: String? = null, skippedInReview:Boolean=false) =
@@ -175,14 +194,14 @@ class LibraryState(private val db: LibraryDatabase) {
             require(action != Action.ALBUM || (nativeVerified && newSource != null))
             require(newNativeFavorite == null || nativeVerified)
             val nativeOp=if(nativeVerified)requireNotNull(dao.getOperation(requireNotNull(nativeOperationId))).also{
-                require(it.assetId==id&&it.state=="prepared")
+                require(it.assetId==id&&it.state in setOf("prepared","accepted"))
                 require((action==Action.ALBUM&&it.kind=="move"&&it.expected==newSource)||(action==Action.FAVORITE&&it.kind=="favorite"&&it.expected==newNativeFavorite.toString()))
             }else null
             val rows = if (catalog != null) dao.queue(catalog) else emptyList()
             val oldSkipRow=rows.firstOrNull{it.assetId==id&&it.skipped}
             val oldSkip=oldSkipRow?.position
             dao.history(HistoryRow(assetId=id, action=action.name, oldDecision=row.decision,
-                oldFavorite=row.localFavorite, oldNativeFavorite=row.nativeFavorite, oldSource=row.source,
+                oldFavorite=row.localFavorite, oldNativeFavorite=nativeOp?.takeIf{it.kind=="favorite"}?.prior?.toBooleanStrictOrNull() ?: row.nativeFavorite, oldSource=nativeOp?.takeIf{it.kind=="move"}?.prior ?: row.source,
                 oldTrashPrior=row.trashPrior, catalog=catalog, oldSkipPosition=oldSkip,oldSkipReviewed=oldSkipRow?.reviewed?:false, native=nativeVerified, nativeOperationId=nativeOperationId))
             val next = when (action) {
                 Action.KEEP -> row.copy(decision=Decision.KEPT.name, trashPrior=null)
@@ -207,6 +226,20 @@ class LibraryState(private val db: LibraryDatabase) {
             nativeOp?.let{dao.operation(it.copy(state="confirmed"))}
         }
 
+    suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>)=db.withTransaction{
+        require(trash.intersect(keep).isEmpty())
+        val ids=trash+keep
+        require(ids.all{revisions.containsKey(it)})
+        for(id in ids){
+            val row=requireNotNull(dao.asset(id))
+            require(row.present&&!row.confirmedTrash&&row.revised==revisions[id])
+            require(row.decision!=Decision.PENDING.name)
+            if(id in keep)require(row.decision==Decision.UNSORTED.name)
+        }
+        for(id in keep)commit(id,Action.KEEP)
+        for(id in trash)commit(id,Action.TRASH)
+    }
+
     suspend fun cancelMark(id: String) = db.withTransaction {
         val row = dao.asset(id) ?: return@withTransaction
         if (row.decision == Decision.PENDING.name && !row.confirmedTrash)
@@ -216,7 +249,7 @@ class LibraryState(private val db: LibraryDatabase) {
     /** Must be called only after the native trash state is independently verified. */
     suspend fun recordNativeTrash(operationId: String, id: String) = db.withTransaction {
         val op = requireNotNull(dao.getOperation(operationId))
-        require(op.assetId == id && op.kind == "trash" && op.state == "prepared")
+        require(op.assetId == id && op.kind == "trash" && op.state in setOf("prepared","accepted"))
         val row = requireNotNull(dao.asset(id))
         require(row.decision == Decision.PENDING.name)
         val old = dao.lifetime(id) ?: LifetimeRow(id,row.kind)
@@ -231,6 +264,13 @@ class LibraryState(private val db: LibraryDatabase) {
         require(current.present && !current.confirmedTrash)
         val latest = requireNotNull(dao.latestHistory())
         require(latest.seq == history.seq)
+        when(Action.valueOf(history.action)){
+            Action.KEEP -> require(current.decision==Decision.KEPT.name)
+            Action.TRASH -> require(current.decision==Decision.PENDING.name)
+            Action.FAVORITE -> require(current.localFavorite!=history.oldFavorite)
+            Action.SKIP -> require(current.decision==Decision.UNSORTED.name)
+            else -> error("Invalid local reversal")
+        }
         if (history.action == Action.SKIP.name) {
             val catalog = requireNotNull(history.catalog)
             dao.removeQueueEntry(catalog,current.id)
@@ -242,7 +282,7 @@ class LibraryState(private val db: LibraryDatabase) {
         dao.markUndone(history.seq)
     }
 
-    suspend fun finishNativeUndo(history: HistoryRow, verifiedSource: String? = null, verifiedFavorite: Boolean? = null) = db.withTransaction {
+    suspend fun finishNativeUndo(history: HistoryRow, verifiedSource: String? = null, verifiedFavorite: Boolean? = null, undoOperationId:String?=null) = db.withTransaction {
         require(history.native && !history.undone && dao.latestHistory()?.seq == history.seq)
         val current = requireNotNull(dao.asset(history.assetId))
         require(current.present && !current.confirmedTrash)
@@ -255,6 +295,11 @@ class LibraryState(private val db: LibraryDatabase) {
             nativeFavorite=verifiedFavorite ?: current.nativeFavorite,
             source=verifiedSource ?: current.source,trashPrior=history.oldTrashPrior))
         dao.markUndone(history.seq)
+        if(undoOperationId!=null){
+            val op=requireNotNull(dao.getOperation(undoOperationId))
+            require(op.assetId==history.assetId&&op.undoSeq==history.seq&&op.state in setOf("prepared","accepted"))
+            dao.operation(op.copy(state="confirmed"))
+        }
     }
 
     suspend fun resetSorting(ids: Collection<String>) = db.withTransaction {

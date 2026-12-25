@@ -34,6 +34,12 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     @Published var indexingCount=0
     @Published var localAvailability:[String:Bool]=[:]
     @Published var indexedTotal=0
+    @Published var indexStatus=false
+    @Published var indexDone=false
+    private var indexHide:Task<Void,Never>?
+    private var scanGeneration=UUID()
+    private var refreshRequested=false
+    private var rowByID:[String:AssetRow]=[:]
     @Published var problem:String?
     @Published var active:Catalog?
     @Published var queueIDs:[String]=[]
@@ -62,6 +68,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         catch { preferences=Preferences(); initializationError=L("error_settings") }
         super.init()
         sessionAudio=preferences.audio;problem=initializationError
+        if let store{do{if try store.interruptUnconfirmed()>0{problem=L("error_interrupted")}}catch{problem=L("error_state")}}
         reload()
     }
     deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self);scanTask?.cancel();changeTask?.cancel() }
@@ -69,12 +76,12 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     var fullAccess:Bool { PhotoLibrary.authorization == .authorized }
     var eligible:[Media] { MediaRules.eligible(rows.map{$0.media(sync:preferences.systemFavorites)},preferences.eligibility) }
     var scoped:[Media] { MediaRules.eligible(eligible,preferences.eligibility,scope) }
-    private var namespace:String { "\(scope.rawValue):\(preferences.batchSize)" }
+    private var namespace:String { scope.rawValue + (preferences.mode == .batch ? ":batch:\(preferences.batchSize)" : "") }
     var catalogs:[Catalog] { Catalogs.ordered(Catalogs.build(namespace:namespace,assets:scoped,mode:preferences.mode,batches:batches),order:preferences.catalogOrder) }
     var current:AssetRow? {
-        let map=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0)})
-        for id in queueIDs where (reviewPass ? !reviewedSkipped.contains(id):!skipped.contains(id)) {
-            if let row=map[id],row.present,row.decision==Decision.unsorted.rawValue{return row}
+        let excluded=Set(skipped)
+        for id in queueIDs where (reviewPass ? !reviewedSkipped.contains(id):!excluded.contains(id)) {
+            if let row=rowByID[id],row.present,row.decision==Decision.unsorted.rawValue,!MediaRules.eligible([row.media(sync:preferences.systemFavorites)],preferences.eligibility,scope).isEmpty{return row}
         }
         return nil
     }
@@ -85,7 +92,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             let size=try await photos.localSize(row.id)
             try store.queue.write{db in try db.execute(sql:"UPDATE assets SET bytes=? WHERE id=? AND revised IS ?",arguments:[size,row.id,row.revised])}
             localAvailability[row.id]=true;reload()
-        }catch{localAvailability.removeValue(forKey:row.id)}
+        }catch let error as PHPhotosError where error.code == .networkAccessRequired{localAvailability[row.id]=false}
+        catch{localAvailability.removeValue(forKey:row.id)}
     }
     func update(_ change:(inout Preferences)->Void) {
         do{
@@ -122,45 +130,75 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     }
     func reload(){
         guard let store else{return}
-        do{rows=try store.assets();pending=try store.pending();lifetime=try store.lifetime();history=try store.history()
+        do{rows=try store.assets();rowByID=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0)});pending=try store.pending();lifetime=try store.lifetime();history=try store.history()
             catalogCompletions=try store.queue.read{try Int.fetchOne($0,sql:"SELECT COUNT(*) FROM catalog_completions") ?? 0}
             albumPreferences=try store.queue.read{db in Dictionary(uniqueKeysWithValues:try AlbumPreference.fetchAll(db,sql:"SELECT * FROM albums").map{($0.id,$0)})}
             try updateBatches();checkCompletion();updateAchievements()}
         catch{problem=L("error_state")}
     }
     func refresh(){
-        guard access,let store,!syncing else {return}
-        syncing=true;scanComplete=false;indexingCount=0
+        guard access,let store else{scanComplete=false;return}
+        if busy||syncing{refreshRequested=true;return}
+        syncing=true;scanComplete=false;indexingCount=0;indexedTotal=0;indexDone=false
         let photoLibrary=photos
+        let generation=UUID();scanGeneration=generation
         scanTask=Task{
-            do {
-                try await Task.detached(priority:.utility){ [weak self] in
-                    let previous=Set(try store.assets().map(\.id))
-                    var seen=Set<String>()
-                    try photoLibrary.enumerate { batch,count,total in
-                        try store.reconcile(batch)
-                        seen.formUnion(batch.map(\.id))
-                        Task{@MainActor in self?.indexingCount=count;self?.indexedTotal=total;self?.reload()}
-                    }
-                    let missing=previous.subtracting(seen)
-                    if PhotoLibrary.authorization == .authorized {
-                        let options=PHFetchOptions();options.includeHiddenAssets=true
-                        let accessible=PHAsset.fetchAssets(withLocalIdentifiers:Array(missing),options:options)
-                        var hidden=Set<String>()
-                        accessible.enumerateObjects{asset,_,_ in hidden.insert(asset.localIdentifier)}
-                        try store.queue.write{db in
-                            for id in missing{
-                                if hidden.contains(id){try db.execute(sql:"UPDATE assets SET present=0 WHERE id=?",arguments:[id])}
-                                else{try db.execute(sql:"UPDATE assets SET present=0, decision='unsorted',trashPrior=NULL WHERE id=?",arguments:[id])}
-                            }
+            let worker=Task.detached(priority:.utility){ [weak self] () throws -> (Int,Int) in
+                let previous=try store.trackedIDs()
+                var seen=Set<String>(),changed=0,total=0
+                var lastUpdate=Date.distantPast
+                try photoLibrary.enumerate { batch,count,discovered in
+                    try Task.checkCancellation()
+                    changed+=try store.reconcile(batch)
+                    seen.formUnion(batch.map(\.id));total=discovered
+                    if Date().timeIntervalSince(lastUpdate)>0.5 || count==discovered{
+                        lastUpdate=Date()
+                        let show=changed>0||previous.isEmpty
+                        Task{@MainActor in
+                            guard let self,self.scanGeneration==generation,self.syncing else{return}
+                            self.indexingCount=count;self.indexedTotal=discovered
+                            if show{self.indexStatus=true;self.reload()}
                         }
-                    }else{try store.reconcile([],completeAccessIDs:missing)}
-                }.value
-                scanComplete=true
-            } catch{problem=L("error_scan")}
+                    }
+                }
+                try Task.checkCancellation()
+                let missing=previous.subtracting(seen)
+                let full=PhotoLibrary.authorization == .authorized
+                var hidden=Set<String>()
+                if full && !missing.isEmpty{
+                    let options=PHFetchOptions();options.includeHiddenAssets=true
+                    let ids=Array(missing)
+                    for start in stride(from:0,to:ids.count,by:500){
+                        try Task.checkCancellation()
+                        let end=min(start+500,ids.count)
+                        let accessible=PHAsset.fetchAssets(withLocalIdentifiers:Array(ids[start..<end]),options:options)
+                        accessible.enumerateObjects{asset,_,_ in hidden.insert(asset.localIdentifier)}
+                    }
+                }
+                try Task.checkCancellation()
+                try store.reconcileMissing(missing,hidden:hidden,fullAccess:full)
+                return (total,changed+missing.count)
+            }
+            do{
+                let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                try Task.checkCancellation()
+                scanComplete=access
+                indexingCount=result.0;indexedTotal=result.0
+                if result.1>0{
+                    indexDone=true;indexStatus=true;indexHide?.cancel()
+                    indexHide=Task{try? await Task.sleep(nanoseconds:60_000_000_000);if !Task.isCancelled{indexStatus=false}}
+                }
+            }catch is CancellationError{}
+            catch{problem=L("error_scan");indexStatus=false}
             syncing=false;reload()
+            if refreshRequested && !busy{refreshRequested=false;refresh()}
         }
     }
+    private func pauseScan()async{
+        if let scanTask{scanTask.cancel();await scanTask.value}
+        scanTask=nil;refreshRequested=true
+    }
+    private func finishOperation(){busy=false;reload();if refreshRequested{refreshRequested=false;refresh()}}
     func updateBatches() throws {
         guard preferences.mode == .batch,let store else{return}
         let ns=namespace
@@ -168,8 +206,9 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         let grouped=Dictionary(grouping:existing,by:{$0.batch})
         let old=grouped.keys.sorted().compactMap{grouped[$0]?.sorted{$0.slot<$1.slot}.map(\.assetId)}
         let next=MediaRules.extendBatches(old,MediaRules.ordered(scoped,.oldest).map(\.id),size:preferences.batchSize)
+        let known=Set(old.flatMap{$0})
         try store.queue.write{db in
-            for (batch,ids) in next.enumerated(){for (slot,id) in ids.enumerated(){try BatchRow(namespace:ns,assetId:id,batch:batch,slot:slot).save(db)}}
+            for (batch,ids) in next.enumerated(){for (slot,id) in ids.enumerated() where !known.contains(id){try BatchRow(namespace:ns,assetId:id,batch:batch,slot:slot).save(db)}}
         }
         batches=next
     }
@@ -177,18 +216,19 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         guard let store else{return}
         do{
             let stored=try store.queue.read{db in try QueueRow.fetchAll(db,sql:"SELECT * FROM queue WHERE catalog=? ORDER BY position",arguments:[catalog.id])}
-            let map=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0.media(sync:preferences.systemFavorites))})
+            let map=Dictionary(uniqueKeysWithValues:scoped.map{($0.id,$0)})
             let hasRemaining=stored.contains{map[$0.assetId]?.decision == .unsorted}
             let eligible=MediaRules.ordered(catalog.assets.filter{$0.decision == .unsorted},shuffle ? .random : preferences.assetOrder,seed:UInt64.random(in:0...UInt64.max)).map(\.id)
             let frozen=catalog.titleKey=="top" || shuffle
-            let snapshot:[String]
+            var snapshot:[String]
             if frozen&&hasRemaining{snapshot=stored.map(\.assetId)}
             else if frozen{snapshot=eligible}
             else {
                 var seen=Set<String>()
                 snapshot=(stored.filter{!$0.skipped}.map(\.assetId)+eligible).filter{seen.insert($0).inserted}
             }
-            skipped=frozen && !hasRemaining ? [] : stored.filter(\.skipped).map(\.assetId)
+            snapshot=snapshot.filter{map[$0] != nil}
+            skipped=frozen && !hasRemaining ? [] : stored.filter{$0.skipped&&map[$0.assetId] != nil}.map(\.assetId)
             try store.queue.write{db in
                 if frozen && !hasRemaining{try db.execute(sql:"DELETE FROM queue WHERE catalog=?",arguments:[catalog.id])}
                 for (index,id) in snapshot.enumerated() where !skipped.contains(id){
@@ -199,13 +239,13 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             reviewedSkipped=Set(stored.filter(\.reviewed).map(\.assetId))
             if hasRemaining{reviewPass=try store.queue.read{db in try Bool.fetchOne(db,sql:"SELECT reviewing FROM queue_sessions WHERE catalog=?",arguments:[catalog.id]) ?? false}}else{reviewPass=false}
             if !hasRemaining{try store.queue.write{db in try db.execute(sql:"INSERT OR REPLACE INTO queue_sessions(catalog,reviewing) VALUES (?,0)",arguments:[catalog.id])}}
-            active=catalog
+            active=frozen&&hasRemaining ? Catalog(id:catalog.id,titleKey:catalog.titleKey,assets:snapshot.compactMap{map[$0]},date:catalog.date,number:catalog.number):catalog
         }catch{problem=L("error_state")}
     }
     func exit(){active=nil;queueIDs=[];skipped=[];reviewPass=false;reviewedSkipped=[]}
     func reviewSkipped(){guard let catalog=active,let store else{return};do{try store.queue.write{db in try db.execute(sql:"UPDATE queue SET reviewed=0 WHERE catalog=?",arguments:[catalog.id]);try db.execute(sql:"INSERT OR REPLACE INTO queue_sessions(catalog,reviewing) VALUES (?,1)",arguments:[catalog.id])};reviewedSkipped=[];reviewPass=true}catch{problem=L("error_state")}}
     func completeCatalog(){
-        guard let catalog=active,!catalog.assets.isEmpty,let store,queueIDs.allSatisfy({id in !rows.contains{$0.id==id&&$0.decision==Decision.unsorted.rawValue}})else{return}
+        guard let catalog=active,!catalog.assets.isEmpty,scanComplete,fullAccess,let store,queueIDs.allSatisfy({id in !rows.contains{$0.id==id&&$0.decision==Decision.unsorted.rawValue}})else{return}
         do{try store.queue.write{db in try db.execute(sql:"INSERT OR IGNORE INTO catalog_completions(id,completed) VALUES (?,?)",arguments:[catalog.id,Int64(Date().timeIntervalSince1970)])};reload()}catch{problem=L("error_state")}
     }
     func clearMarks(){guard let store else{return};do{for row in pending{try store.cancelMark(row.id)};reload()}catch{problem=L("error_state")}}
@@ -216,12 +256,15 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         guard let row=current,let store,!busy,action != .album,action != .none else{return}
         busy=true
         Task{
-            defer {busy=false;reload()}
+            defer {finishOperation()}
+            var prepared=[String]()
             do{
                 if action == .favorite && preferences.systemFavorites{
-                    let value = !row.nativeFavorite
-                    let op=OperationRow(id:UUID().uuidString,assetId:row.id,kind:"favorite",expected:String(value),prior:String(row.nativeFavorite),created:Int64(Date().timeIntervalSince1970))
-                    try store.prepare(op)
+                    await pauseScan()
+                    guard let native=photos.asset(row.id)?.isFavorite else{throw StateError.unavailable}
+                    let value = !native
+                    let op=OperationRow(id:UUID().uuidString,assetId:row.id,kind:"favorite",expected:String(value),prior:String(native),created:Int64(Date().timeIntervalSince1970))
+                    try store.prepare(op);prepared=[op.id]
                     try await photos.setFavorite(row.id,value:value)
                     try store.commit(row.id,action:action,catalog:active?.id,favoriteCounts:preferences.favoriteCounts,nativeVerified:true,newNativeFavorite:value,nativeOperationID:op.id)
                 }else{try store.commit(row.id,action:action,catalog:active?.id,favoriteCounts:preferences.favoriteCounts,skippedInReview:reviewPass)}
@@ -229,78 +272,83 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                     skipped=MediaRules.skip(skipped,row.id);queueIDs=queueIDs.filter{$0 != row.id}+[row.id];if reviewPass{reviewedSkipped.insert(row.id)}
                 }
                 if preferences.haptics{let style:UIImpactFeedbackGenerator.FeedbackStyle=action == .trash ? .rigid:action == .album ? .medium:action == .favorite ? .soft:.light;UIImpactFeedbackGenerator(style:style).impactOccurred()}
-            }catch{problem=L("error_native")}
+            }catch{try? store.failPrepared(prepared);problem=L("error_native")}
         }
     }
     func chooseAlbums(_ ids:Set<String>){
         guard let row=current,let store,!busy,!ids.isEmpty else{return}
         busy=true
         Task{
-            defer{busy=false;reload()}
+            defer{finishOperation()}
+            var prepared=[String]()
             do{
+                await pauseScan()
                 let op=OperationRow(id:UUID().uuidString,assetId:row.id,kind:"album",expected:ids.sorted().joined(separator:"\n"),prior:"",created:Int64(Date().timeIntervalSince1970))
-                try store.prepare(op)
+                try store.prepare(op);prepared=[op.id]
                 let added=try await photos.add(row.id,to:ids)
                 try store.commit(row.id,action:.album,catalog:active?.id,nativeVerified:true,nativeOperationID:op.id,undoData:added.sorted().joined(separator:"\n"))
                 try store.queue.write{db in
                     for id in ids {try db.execute(sql:"INSERT INTO albums(id,pinned,used) VALUES (?,0,?) ON CONFLICT(id) DO UPDATE SET used=excluded.used",arguments:[id,Int64(Date().timeIntervalSince1970)])}
                 }
-            }catch{problem=L("error_native")}
+            }catch{try? store.failPrepared(prepared);problem=L("error_native")}
         }
     }
     func createAlbum(_ title:String) async -> String?{
         do{let result=try await photos.createAlbum(title);albums=photos.albums();return result}
         catch{problem=L("error_native");return nil}
     }
-    func commitAnalysis(trash:Set<String>,keep:Set<String>){
-        guard let store else{return}
-        do{
-            for id in keep.subtracting(trash) where rows.first(where:{$0.id==id})?.decision==Decision.unsorted.rawValue{try store.commit(id,action:.keep)}
-            for id in trash where rows.first(where:{$0.id==id})?.decision==Decision.unsorted.rawValue{try store.commit(id,action:.trash)}
-            reload()
-        }catch{problem=L("error_state")}
+    func commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:[String:Int64?])->Bool{
+        guard let store,!busy else{return false}
+        do{try store.commitAnalysis(trash:trash,keep:keep,revisions:revisions);reload();return true}
+        catch{problem=L("error_state");return false}
     }
     func cancelMark(_ row:AssetRow){do{try store?.cancelMark(row.id);reload()}catch{problem=L("error_state")}}
     func trash(_ items:[AssetRow]){
         guard let store,!busy,!items.isEmpty else{return}
         busy=true
         Task{
-            defer{busy=false;reload();refresh()}
+            defer{finishOperation()}
+            var ops=[String:String]()
             do{
-                var ops=[String:String]()
-                for row in items {
-                    let op=OperationRow(id:UUID().uuidString,assetId:row.id,kind:"trash",expected:"true",prior:"false",created:Int64(Date().timeIntervalSince1970))
-                    try store.prepare(op);ops[row.id]=op.id
-                }
+                await pauseScan()
+                let journal=items.map{row in OperationRow(id:UUID().uuidString,assetId:row.id,kind:"trash",expected:"true",prior:"false",created:Int64(Date().timeIntervalSince1970))}
+                for op in journal{ops[op.assetId]=op.id}
+                try store.prepareAll(journal)
                 try await photos.sendToRecentlyDeleted(ids:Set(items.map(\.id)))
-                for(id,opID) in ops{try store.recordNativeTrash(operationID:opID,assetID:id)}
-            }catch{problem=L("error_native")}
+                try store.recordNativeTrashGroup(ops)
+            }catch{try? store.failPrepared(Array(ops.values));problem=L("error_native")}
         }
     }
     func undo(){
         guard let store,!busy else{return}
         busy=true
         Task{
-            defer{busy=false;reload()}
+            defer{finishOperation()}
+            var prepared=[String]()
             do{
                 guard let h=history.first(where:{!$0.undone}),let id=h.id else{return}
                 if h.native {
+                    await pauseScan()
                     if h.action==SortAction.favorite.rawValue{
                         guard photos.asset(h.assetId)?.isFavorite == !h.oldNativeFavorite else{throw StateError.staleHistory}
+                        let op=OperationRow(id:UUID().uuidString,assetId:h.assetId,kind:"undoFavorite",expected:String(h.oldNativeFavorite),prior:String(!h.oldNativeFavorite),created:Int64(Date().timeIntervalSince1970))
+                        try store.prepare(op);prepared=[op.id]
                         try await photos.setFavorite(h.assetId,value:h.oldNativeFavorite)
-                        try store.finishNativeUndo(id,verifiedFavorite:h.oldNativeFavorite)
+                        try store.finishNativeUndo(id,verifiedFavorite:h.oldNativeFavorite,undoOperationID:op.id)
                     }else if h.action==SortAction.album.rawValue{
                         guard let operationID=h.nativeOperationID,let operation=try store.queue.read({db in try OperationRow.fetchOne(db,key:operationID)}),operation.state=="confirmed" else{throw StateError.invalidOperation}
                         let additions=Set(operation.prior.split(separator:"\n").map(String.init))
+                        let op=OperationRow(id:UUID().uuidString,assetId:h.assetId,kind:"undoAlbum",expected:"removed",prior:operation.prior,created:Int64(Date().timeIntervalSince1970))
+                        try store.prepare(op);prepared=[op.id]
                         try await photos.remove(h.assetId,from:additions)
-                        try store.finishNativeUndo(id,verifiedAlbum:true)
+                        try store.finishNativeUndo(id,verifiedAlbum:true,undoOperationID:op.id)
                     }else{throw StateError.nativeConfirmationRequired}
                 }else{try store.undoLocal(id)}
                 if h.catalog==active?.id{
                     queueIDs=[h.assetId]+queueIDs.filter{$0 != h.assetId}
                     if let catalog=h.catalog{let queue=try store.queue.read{db in try QueueRow.fetchAll(db,sql:"SELECT * FROM queue WHERE catalog=? AND skipped=1 ORDER BY position",arguments:[catalog])};skipped=queue.map(\.assetId);reviewedSkipped=Set(queue.filter(\.reviewed).map(\.assetId))}
                 }
-            }catch{problem=L("error_native_undo")}
+            }catch{try? store.failPrepared(prepared);problem=L("error_native_undo")}
         }
     }
 }

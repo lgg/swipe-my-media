@@ -240,3 +240,15 @@
 "achievement_unlocked" = "Achievement unlocked";
 "sorted_photos" = "Photos sorted";
 "sorted_videos" = "Videos sorted";
+
+"error_interrupted" = "A previous system operation was interrupted. Its outcome is not credited; the library has been reconciled.";
+"index_progress" = "Indexed %d of %d media";
+"index_complete" = "Media index up to date";
+"cloud_available" = "Cloud original";
+"partial_size" = "%@ known; total incomplete";
+"retry" = "Retry";
+"analysis_unavailable" = "%d media could not be analyzed locally.";
+"duplicate_summary" = "%d · %@ extra copies";
+"duel_confirm" = "Mark the selected items for deletion, keep the other reviewed items, and leave skipped media unsorted.";
+"proposed_trash" = "Proposed for deletion";
+"unsorted" = "Unsorted";

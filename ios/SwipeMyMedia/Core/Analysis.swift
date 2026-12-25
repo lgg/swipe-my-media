@@ -36,3 +36,46 @@ enum AnalysisRules{
         return result.filter{$0.count>1}
     }
 }
+
+enum DuelChoice{case left,right,both,skip}
+struct DuelStep:Codable,Equatable{
+    var champion:String
+    var next:Int
+    var retained=Set<String>()
+    var untouched=Set<String>()
+}
+struct DuelState:Codable,Equatable{
+    var step:DuelStep
+    var undo=[DuelStep]()
+    var selected=Set<String>()
+    static func start(_ ids:[String])->Self{DuelState(step:DuelStep(champion:ids[0],next:1))}
+    func choose(_ ids:[String],_ choice:DuelChoice)->Self{
+        guard step.next<ids.count,step.next>0 else{return self}
+        let a=step.champion,b=ids[step.next]
+        var next=step;next.next+=1
+        switch choice{
+        case .left:next.untouched.subtract([a,b])
+        case .right:next.champion=b;next.untouched.subtract([a,b])
+        case .both:next.retained.insert(a);next.champion=b;next.untouched.subtract([a,b])
+        case .skip:next.champion=b;next.untouched.formUnion([a,b]);next.untouched.subtract(next.retained)
+        }
+        return DuelState(step:next,undo:undo+[step])
+    }
+    func reverse()->Self{
+        guard let last=undo.last else{return self}
+        return DuelState(step:last,undo:Array(undo.dropLast()))
+    }
+    var winners:Set<String>{step.retained.union([step.champion]).subtracting(step.untouched)}
+    func proposed(_ ids:[String])->Set<String>{Set(ids).subtracting(winners).subtracting(step.untouched)}
+}
+struct DuelStore{
+    var defaults:UserDefaults = .standard
+    func read(_ key:String,ids:[String])->DuelState{
+        guard let data=defaults.data(forKey:key),let state=try? JSONDecoder().decode(DuelState.self,from:data),
+            state.step.next>=1,state.step.next<=ids.count,ids.contains(state.step.champion),
+            state.step.retained.union(state.step.untouched).union(state.selected).isSubset(of:Set(ids)) else{return .start(ids)}
+        return state
+    }
+    func save(_ key:String,_ state:DuelState)throws{defaults.set(try JSONEncoder().encode(state),forKey:key)}
+    func clear(_ key:String){defaults.removeObject(forKey:key)}
+}

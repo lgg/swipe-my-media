@@ -200,4 +200,13 @@
     <string name="achievement_unlocked">Achievement unlocked</string>
     <string name="sorted_photos">Photos sorted</string>
     <string name="sorted_videos">Videos sorted</string>
+    <string name="error_interrupted">A previous system operation was interrupted. Its outcome is not credited; the library has been reconciled.</string>
+    <string name="index_progress">Indexed %1$d of %2$d media</string>
+    <string name="index_complete">Media index up to date</string>
+    <string name="partial_size">%1$s known; total incomplete</string>
+    <string name="analysis_unavailable">%1$d media could not be analyzed locally.</string>
+    <string name="duplicate_summary">%1$d · %2$s extra copies</string>
+    <string name="duel_confirm">Mark the selected items for deletion, keep the other reviewed items, and leave skipped media unsorted.</string>
+    <string name="proposed_trash">Proposed for deletion</string>
+    <string name="unsorted">Unsorted</string>
 </resources>

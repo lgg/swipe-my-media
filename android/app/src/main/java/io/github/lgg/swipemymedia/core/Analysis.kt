@@ -23,3 +23,42 @@ object AnalysisRules {
         return result.filter{it.size>1}
     }
 }
+
+enum class DuelChoice { LEFT, RIGHT, BOTH, SKIP }
+data class DuelStep(val champion:String,val next:Int,val retained:Set<String> = emptySet(),val untouched:Set<String> = emptySet())
+data class DuelState(val step:DuelStep,val undo:List<DuelStep> = emptyList(),val selected:Set<String> = emptySet()){
+    fun choose(ids:List<String>,choice:DuelChoice):DuelState{
+        require(step.next in 1 until ids.size && step.champion in ids)
+        val a=step.champion;val b=ids[step.next]
+        val next=when(choice){
+            DuelChoice.LEFT -> step.copy(next=step.next+1,untouched=step.untouched-a-b)
+            DuelChoice.RIGHT -> step.copy(champion=b,next=step.next+1,untouched=step.untouched-a-b)
+            DuelChoice.BOTH -> step.copy(champion=b,next=step.next+1,retained=step.retained+a,untouched=step.untouched-a-b)
+            DuelChoice.SKIP -> step.copy(champion=b,next=step.next+1,untouched=step.untouched+setOf(a,b)-step.retained)
+        }
+        return DuelState(next,undo+step)
+    }
+    fun reverse()=if(undo.isEmpty())this else DuelState(undo.last(),undo.dropLast(1))
+    val winners get()=(step.retained+step.champion)-step.untouched
+    fun proposed(ids:List<String>)=ids.toSet()-winners-step.untouched
+    companion object{fun start(ids:List<String>)=DuelState(DuelStep(ids.first(),1))}
+}
+class DuelStore(context:android.content.Context){
+    private val prefs=context.getSharedPreferences("duel-checkpoints",android.content.Context.MODE_PRIVATE)
+    private fun encodeStep(step:DuelStep)=org.json.JSONObject().put("champion",step.champion).put("next",step.next).put("retained",org.json.JSONArray(step.retained.toList())).put("untouched",org.json.JSONArray(step.untouched.toList()))
+    private fun readSet(j:org.json.JSONArray)= (0 until j.length()).map{j.getString(it)}.toSet()
+    private fun decodeStep(j:org.json.JSONObject)=DuelStep(j.getString("champion"),j.getInt("next"),readSet(j.getJSONArray("retained")),readSet(j.getJSONArray("untouched")))
+    fun read(key:String,ids:List<String>):DuelState=try{
+        val j=org.json.JSONObject(requireNotNull(prefs.getString(key,null)))
+        val step=decodeStep(j.getJSONObject("step"))
+        val history=j.getJSONArray("undo")
+        val state=DuelState(step,(0 until history.length()).map{decodeStep(history.getJSONObject(it))},readSet(j.getJSONArray("selected")))
+        require(step.next in 1..ids.size && step.champion in ids && (step.retained+step.untouched+state.selected).all{it in ids})
+        state
+    }catch(_:Exception){DuelState.start(ids)}
+    fun save(key:String,state:DuelState){
+        val data=org.json.JSONObject().put("step",encodeStep(state.step)).put("undo",org.json.JSONArray(state.undo.map{encodeStep(it)})).put("selected",org.json.JSONArray(state.selected.toList()))
+        check(prefs.edit().putString(key,data.toString()).commit())
+    }
+    fun clear(key:String){prefs.edit().remove(key).apply()}
+}

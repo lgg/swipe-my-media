@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-struct AssetRow: Codable, FetchableRecord, PersistableRecord, Identifiable {
+struct AssetRow: Codable, FetchableRecord, PersistableRecord, Identifiable, Equatable {
     static let databaseTableName = "assets"
     var id: String
     var name: String
@@ -140,27 +140,41 @@ final class LibraryDatabase {
     func lifetime() throws -> [LifetimeRow] { try queue.read { try LifetimeRow.fetchAll($0) } }
     func history() throws -> [HistoryRow] { try queue.read { try HistoryRow.fetchAll($0, sql:"SELECT * FROM history ORDER BY id DESC") } }
 
-    func reconcile(_ discovered: [AssetRow], completeAccessIDs: Set<String> = []) throws {
+    @discardableResult func reconcile(_ discovered: [AssetRow], completeAccessIDs: Set<String> = []) throws -> Int {
         try queue.write { db in
+            var changed=0
             for var incoming in discovered {
-                if let old = try AssetRow.fetchOne(db, key: incoming.id) {
+                let prior=try AssetRow.fetchOne(db,key:incoming.id)
+                if let old=prior {
                     incoming.decision = old.confirmedTrash ? Decision.unsorted.rawValue : old.decision
                     incoming.localFavorite = old.localFavorite
                     incoming.trashPrior = old.confirmedTrash ? nil : old.trashPrior
                     if old.revised == incoming.revised && incoming.bytes == nil { incoming.bytes = old.bytes }
                 }
-                try incoming.save(db)
+                if incoming != prior{try incoming.save(db);changed+=1}
             }
             let seen = Set(discovered.map(\.id))
             for id in completeAccessIDs.subtracting(seen) {
-                try db.execute(sql: "UPDATE assets SET present=0 WHERE id=?", arguments: [id])
+                try db.execute(sql: "UPDATE assets SET present=0 WHERE id=?", arguments: [id]);changed+=db.changesCount
+            }
+            return changed
+        }
+    }
+    func trackedIDs()throws->Set<String>{try queue.read{db in Set(try String.fetchAll(db,sql:"SELECT id FROM assets WHERE present=1 OR decision='pending'"))}}
+    func reconcileMissing(_ missing:Set<String>,hidden:Set<String>,fullAccess:Bool)throws{
+        try queue.write{db in
+            for id in missing{
+                if !fullAccess||hidden.contains(id){try db.execute(sql:"UPDATE assets SET present=0 WHERE id=?",arguments:[id])}
+                else{try db.execute(sql:"UPDATE assets SET present=0, decision='unsorted',trashPrior=NULL WHERE id=?",arguments:[id])}
             }
         }
     }
 
     func commit(_ id: String, action: SortAction, catalog: String? = nil, favoriteCounts: Bool = false,
                 nativeVerified: Bool = false, newNativeFavorite: Bool? = nil, nativeOperationID: String? = nil, undoData: String? = nil, skippedInReview:Bool=false) throws {
-        try queue.write { db in
+        try queue.write{db in try commitInDB(db,id,action:action,catalog:catalog,favoriteCounts:favoriteCounts,nativeVerified:nativeVerified,newNativeFavorite:newNativeFavorite,nativeOperationID:nativeOperationID,undoData:undoData,skippedInReview:skippedInReview)}
+    }
+    private func commitInDB(_ db:Database,_ id:String,action:SortAction,catalog:String?=nil,favoriteCounts:Bool=false,nativeVerified:Bool=false,newNativeFavorite:Bool?=nil,nativeOperationID:String?=nil,undoData:String?=nil,skippedInReview:Bool=false)throws{
             guard var row = try AssetRow.fetchOne(db, key: id), row.present, !row.confirmedTrash else { throw StateError.unavailable }
             if action == .none { return }
             if (action == .album || newNativeFavorite != nil) && !nativeVerified { throw StateError.nativeConfirmationRequired }
@@ -174,7 +188,7 @@ final class LibraryDatabase {
                 nativeOperation=operation
             }
             let history = HistoryRow(assetId: id, action: action.rawValue, oldDecision: row.decision,
-                    oldFavorite: row.localFavorite, oldNativeFavorite: row.nativeFavorite,
+                    oldFavorite: row.localFavorite, oldNativeFavorite: nativeOperation.flatMap{ $0.kind=="favorite" ? Bool($0.prior):nil } ?? row.nativeFavorite,
                     oldTrashPrior: row.trashPrior, catalog: catalog, oldSkipPosition: oldSkip?.position,oldSkipReviewed:oldSkip?.reviewed ?? false,
                     native: nativeVerified, nativeOperationID:nativeOperationID, eventTime: Int64(Date().timeIntervalSince1970))
             try history.insert(db)
@@ -205,6 +219,16 @@ final class LibraryDatabase {
                 try nativeOperation.save(db)
                 if let undoData{try db.execute(sql:"UPDATE operations SET prior=? WHERE id=?",arguments:[undoData,nativeOperation.id])}
             }
+    }
+    func commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:[String:Int64?])throws{
+        try queue.write{db in
+            guard trash.isDisjoint(with:keep)else{throw StateError.invalidOperation}
+            for id in trash.union(keep){
+                guard let expected=revisions[id],let row=try AssetRow.fetchOne(db,key:id),row.present,!row.confirmedTrash,row.revised==expected,row.decision != Decision.pending.rawValue else{throw StateError.staleHistory}
+                if keep.contains(id)&&row.decision != Decision.unsorted.rawValue{throw StateError.staleHistory}
+            }
+            for id in keep{try commitInDB(db,id,action:.keep)}
+            for id in trash{try commitInDB(db,id,action:.trash)}
         }
     }
     func cancelMark(_ id: String) throws {
@@ -216,11 +240,16 @@ final class LibraryDatabase {
         }
     }
 
-    func prepare(_ operation: OperationRow) throws { try queue.write { try operation.insert($0) } }
+    func prepare(_ operation: OperationRow) throws { try prepareAll([operation]) }
+    func prepareAll(_ operations:[OperationRow])throws{try queue.write{db in for op in operations{try op.insert(db)}}}
+    func failPrepared(_ ids:[String])throws{try queue.write{db in for id in ids{try db.execute(sql:"UPDATE operations SET state='failed' WHERE id=? AND state='prepared'",arguments:[id])}}}
+    func interruptUnconfirmed()throws->Int{try queue.write{db in try db.execute(sql:"UPDATE operations SET state='interrupted' WHERE state='prepared'");return db.changesCount}}
 
     // Only call after a successful PhotoKit change transaction for the matching prepared operation.
-    func recordNativeTrash(operationID: String, assetID: String) throws {
-        try queue.write { db in
+    func recordNativeTrash(operationID:String,assetID:String)throws{try recordNativeTrashGroup([assetID:operationID])}
+    func recordNativeTrashGroup(_ operations:[String:String])throws{
+        try queue.write{db in
+          for (assetID,operationID) in operations{
             guard var op = try OperationRow.fetchOne(db, key: operationID),
                   op.assetId == assetID, op.state == "prepared", op.kind == "trash",
                   var row = try AssetRow.fetchOne(db, key: assetID), row.decision == Decision.pending.rawValue else {
@@ -235,6 +264,7 @@ final class LibraryDatabase {
             try row.save(db)
             op.state = "confirmed"
             try op.save(db)
+          }
         }
     }
 
@@ -262,7 +292,7 @@ final class LibraryDatabase {
             try h.save(db)
         }
     }
-    func finishNativeUndo(_ historyID:Int64,verifiedFavorite:Bool?=nil,verifiedAlbum:Bool=false)throws{
+    func finishNativeUndo(_ historyID:Int64,verifiedFavorite:Bool?=nil,verifiedAlbum:Bool=false,undoOperationID:String?=nil)throws{
         try queue.write{db in
             guard var h=try HistoryRow.fetchOne(db,sql:"SELECT * FROM history WHERE undone=0 ORDER BY id DESC LIMIT 1"),
                   h.id==historyID,h.native,let operationID=h.nativeOperationID,
@@ -274,6 +304,10 @@ final class LibraryDatabase {
             current.decision=h.oldDecision;current.nativeFavorite=verifiedFavorite ?? current.nativeFavorite
             current.localFavorite=h.oldFavorite;current.trashPrior=h.oldTrashPrior
             try current.save(db);h.undone=true;try h.save(db)
+            if let undoOperationID{
+                guard var op=try OperationRow.fetchOne(db,key:undoOperationID),op.assetId==h.assetId,op.state=="prepared" else{throw StateError.invalidOperation}
+                op.state="confirmed";try op.save(db)
+            }
         }
     }
     func resetSorting(_ ids: Set<String>) throws {
