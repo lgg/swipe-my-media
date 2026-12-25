@@ -63,11 +63,22 @@ final class MediaRulesTests: XCTestCase {
         XCTAssertFalse(MediaRules.thresholdAlert(unsorted: 100, threshold: 100, adequateAccess: true, scanComplete: true, enabled: true, period: "today", previousPeriod: nil))
         XCTAssertFalse(MediaRules.thresholdAlert(unsorted: 101, threshold: 100, adequateAccess: true, scanComplete: true, enabled: true, period: "today", previousPeriod: "today"))
     }
-    func testLargeLibraryOrderingPreservesIdentity(){
-        let records=(0..<100_000).map { Media(id:String($0),created:Int64(100_000-$0),bytes:$0%100 == 0 ? nil:Int64($0),kind:.photo) }
-        let sorted=MediaRules.ordered(records,.smallest)
-        XCTAssertEqual(Set(sorted.map(\.id)).count,100_000)
-        XCTAssertTrue(sorted.suffix(1000).allSatisfy{$0.bytes==nil})
+    func testLargeLibraryOrderingPreservesIdentity() {
+        let count = 100_000
+        var records: [Media] = []
+        records.reserveCapacity(count)
+        for index in 0..<count {
+            let id = String(index)
+            let created = Int64(count - index)
+            let bytes: Int64? = index.isMultiple(of: 100) ? nil : Int64(index)
+            let item = Media(id: id, created: created, bytes: bytes, kind: MediaKind.photo)
+            records.append(item)
+        }
+        let sorted: [Media] = MediaRules.ordered(records, AssetOrder.smallest)
+        let ids: [String] = sorted.map { item in item.id }
+        let uniqueIDs: Set<String> = Set(ids)
+        XCTAssertEqual(uniqueIDs.count, count)
+        XCTAssertTrue(sorted.suffix(1000).allSatisfy { item in item.bytes == nil })
     }
     func testSeriesEligibilityTimeWindowAndMediaKinds() {
         func item(_ id: String, _ date: Int64?, _ kind: MediaKind = .photo) -> Candidate {
