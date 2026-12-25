@@ -1,5 +1,8 @@
 name: Native verification
 on:
+  # This single release branch is enabled only for the final native verification.
+  push:
+    branches: [feature/v1.0.0]
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,33 +34,48 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Sign and verify APK
         env:
+          GH_TOKEN: ${{ github.token }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($variable in @('ANDROID_KEYSTORE_BASE64','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD')) {
             if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($variable))) { throw "Required production signing configuration is missing: $variable" }
           }
-          $key = Join-Path $env:RUNNER_TEMP 'production-signing.jks'
+          $key = Join-Path $env:RUNNER_TEMP 'production-signing.p12'
           try {
             [IO.File]::WriteAllBytes($key,[Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
             $tools = "$env:ANDROID_HOME\build-tools\35.0.0"
             New-Item -ItemType Directory -Force artifacts | Out-Null
             & "$tools\zipalign.exe" -f -p 4 android\app\build\outputs\apk\release\app-release-unsigned.apk artifacts\aligned.apk
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & "$tools\apksigner.bat" sign --ks $key --ks-key-alias $env:ANDROID_KEY_ALIAS --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out artifacts\SwipeMyMedia-android.apk artifacts\aligned.apk
+            & "$tools\apksigner.bat" sign --ks $key --ks-type PKCS12 --ks-key-alias $env:ANDROID_KEY_ALIAS --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out artifacts\SwipeMyMedia-android.apk artifacts\aligned.apk
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $cert = & "$tools\apksigner.bat" verify --verbose --print-certs artifacts\SwipeMyMedia-android.apk
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if ($env:ANDROID_CERT_SHA256) {
-              $expected = $env:ANDROID_CERT_SHA256.Replace(':','').ToLowerInvariant()
-              $actual = ($cert | Select-String 'Signer #1 certificate SHA-256 digest: (.*)').Matches[0].Groups[1].Value.Trim().Replace(':','').ToLowerInvariant()
-              if ($actual -ne $expected) { throw 'Signing certificate continuity check failed' }
+            $actual = ($cert | Select-String 'Signer #1 certificate SHA-256 digest: (.*)').Matches[0].Groups[1].Value.Trim().Replace(':','').ToLowerInvariant()
+            if ($actual -notmatch '^[a-f0-9]{64}$') { throw 'Signing certificate could not be verified' }
+            $previous = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --limit 1 --json tagName | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($previous.Count -gt 0) {
+              $priorDir=Join-Path $env:RUNNER_TEMP 'previous-release'
+              New-Item -ItemType Directory -Force $priorDir | Out-Null
+              gh release download $previous[0].tagName --repo $env:GITHUB_REPOSITORY --dir $priorDir --pattern SwipeMyMedia-android.apk
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $priorCert = & "$tools\apksigner.bat" verify --print-certs "$priorDir\SwipeMyMedia-android.apk"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $priorDigest=($priorCert | Select-String 'Signer #1 certificate SHA-256 digest: (.*)').Matches[0].Groups[1].Value.Trim().Replace(':','').ToLowerInvariant()
+              if ($actual -ne $priorDigest) { throw 'Signing certificate continuity check failed' }
             }
+            $actual | Set-Content artifacts/android-cert-sha256.txt
+            $badging = & "$tools\aapt.exe" dump badging artifacts\SwipeMyMedia-android.apk
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $version = (Select-String -Path android/app/build.gradle.kts -Pattern 'versionName = "([^"]+)"').Matches[0].Groups[1].Value
+            $build = (Select-String -Path android/app/build.gradle.kts -Pattern 'versionCode = (\d+)').Matches[0].Groups[1].Value
+            if (-not ($badging -match "package: name='io.github.lgg.swipemymedia' versionCode='$build' versionName='$version'") -or -not ($badging -match "sdkVersion:'30'")) { throw 'APK identity or version mismatch' }
             Remove-Item artifacts\aligned.apk
             git rev-parse HEAD | Set-Content artifacts\android-sha.txt
             git rev-parse 'HEAD^{tree}' | Set-Content artifacts\android-tree.txt
@@ -84,14 +102,14 @@ jobs:
         working-directory: ios
         run: |
           set -euo pipefail
-          brew install xcodegen
+          command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
           xcodebuild -resolvePackageDependencies -project SwipeMyMedia.xcodeproj -scheme SwipeMyMedia
       - name: Native tests
         working-directory: ios
         run: |
           set -euo pipefail
-          SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
+          SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime,devices in json.load(sys.stdin)["devices"].items() if "iOS-26" in runtime for d in devices if d["name"].startswith("iPhone")))')
           xcodebuild test -project SwipeMyMedia.xcodeproj -scheme SwipeMyMedia -destination "id=$SIM" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
       - name: Build unsigned application
         working-directory: ios

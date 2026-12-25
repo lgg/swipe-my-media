@@ -40,3 +40,8 @@ strings in localization resources and shared fixtures aligned.
 During an implementation cycle, do not trigger intermediate GitHub Actions.
 Run final checks only after the complete scope is implemented and audited. Verify
 the exact source revision and promote verified artifacts without redundant builds.
+
+The production key is PKCS12 and is read from the four configured GitHub signing
+secrets. The pipeline verifies the APK certificate and, for subsequent releases,
+compares it with the previous published APK. Promotion accepts only a successful
+native verification run with the identical Git tree and never rebuilds it.

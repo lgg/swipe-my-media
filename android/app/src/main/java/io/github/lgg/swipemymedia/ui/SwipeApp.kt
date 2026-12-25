@@ -276,7 +276,7 @@ fun bytesText(value:Long?):String?=value?.let{
         if(c.shufflePaused && row!=null){Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.session_limit));Button({c.restartShuffleLimit()}){Text(stringResource(R.string.continue_label))};TextButton({c.exit()}){Text(stringResource(R.string.back))}}}
         else if(row==null){
             Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
-                val skipped=c.skippedIDs.count{id->c.rows.any{it.id==id&&it.decision==Decision.UNSORTED.name}}
+                val skipped=c.skippedIDs.count{it in unsortedIDs}
                 if(skipped>0){Text(stringResource(R.string.skipped_remaining,skipped));Button({c.reviewSkipped()}){Text(stringResource(R.string.review_skipped))}}
                 else{Text(stringResource(R.string.finished));if(c.pending.isNotEmpty())Button({c.exit();c.section=Section.DELETION_QUEUE}){Text(stringResource(R.string.review))}}
                 TextButton({c.exit()}){Text(stringResource(R.string.back))}
@@ -315,7 +315,7 @@ fun bytesText(value:Long?):String?=value?.let{
                                 }
                             }
                             if(!multiple&&zoom<=1f){
-                                val limit=size.width*when(c.prefs.sensitivity){Sensitivity.EASY->0.13f;Sensitivity.STANDARD->0.22f;Sensitivity.STRICT->0.33f}
+                                val limit=(if(abs(dx)>=abs(dy))size.width else size.height)*when(c.prefs.sensitivity){Sensitivity.EASY->0.13f;Sensitivity.STANDARD->0.22f;Sensitivity.STRICT->0.33f}
                                 if(maxOf(abs(dx),abs(dy))>=limit)perform(c.prefs.bindings.getValue(direction()))
                             }
                             dx=0f;dy=0f
@@ -379,7 +379,9 @@ fun bytesText(value:Long?):String?=value?.let{
             }
         }
     }else{
-        val drawable by produceState<android.graphics.drawable.Drawable?>(null,row.uri){
+        var imageRetry by remember(row.id){mutableIntStateOf(0)}
+        var imageLoading by remember(row.id,imageRetry){mutableStateOf(true)}
+        val drawable by produceState<android.graphics.drawable.Drawable?>(null,row.uri,imageRetry){
             value=withContext(Dispatchers.IO){try{
                 val source=android.graphics.ImageDecoder.createSource(context.contentResolver,Uri.parse(row.uri))
                 android.graphics.ImageDecoder.decodeDrawable(source){decoder,info,_->
@@ -387,9 +389,11 @@ fun bytesText(value:Long?):String?=value?.let{
                     if(max>2560){val scale=2560f/max;decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1))}
                 }
             }catch(_:Exception){null}}
+            imageLoading=false
         }
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-            drawable?.let{image->AndroidView(factory={android.widget.ImageView(it).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},modifier=Modifier.fillMaxSize(),update={view->view.setImageDrawable(image);if(image is android.graphics.drawable.AnimatedImageDrawable)image.start()})}?:Text(stringResource(R.string.error_access))
+            if(imageLoading)CircularProgressIndicator()
+            else drawable?.let{image->AndroidView(factory={android.widget.ImageView(it).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},modifier=Modifier.fillMaxSize(),update={view->view.setImageDrawable(image);if(image is android.graphics.drawable.AnimatedImageDrawable)image.start()})}?:Column(horizontalAlignment=Alignment.CenterHorizontally){Text(stringResource(R.string.error_access));TextButton({imageRetry++}){Text(stringResource(R.string.retry))}}
         }
     }
 }
