@@ -2,7 +2,7 @@ name: Native verification
 on:
   # This single release branch is enabled only for the final native verification.
   push:
-    branches: [feature/v1.0.0]
+    branches: [fix/v1.0.1]
   workflow_dispatch:
 permissions:
   contents: read
@@ -138,3 +138,6 @@ jobs:
           python-version: '3.12'
       - name: Shared contract and metadata tests
         run: python -m unittest discover -s scripts/tests -v
+
+      - name: Installer deep-link behavior
+        run: node scripts/tests/test_install.js

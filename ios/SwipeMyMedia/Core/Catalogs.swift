@@ -45,7 +45,11 @@ enum Catalogs {
     }
     static func ordered(_ catalogs:[Catalog],order:CatalogOrder) -> [Catalog] {
         let sorted:[Catalog]
-        if order == .random { sorted=catalogs.shuffled() }
+        if order == .random {
+            // Stable pseudorandom order avoids reshuffling the visible catalog on every PhotoKit update.
+            func key(_ id:String)->UInt64{id.utf8.reduce(UInt64(14695981039346656037)){($0 ^ UInt64($1)) &* 1099511628211}}
+            sorted=catalogs.sorted{a,b in let x=key(a.id),y=key(b.id);return x==y ? a.id<b.id:x<y}
+        }
         else {
             let ascending=order == .oldest || order == .fewest || order == .smallest
             func value(_ catalog:Catalog)->Int64? {
@@ -56,8 +60,9 @@ enum Catalogs {
                 case .random: return nil
                 }
             }
+            let keys=Dictionary(uniqueKeysWithValues:catalogs.map{($0.id,value($0))})
             sorted=catalogs.sorted { a,b in
-                switch(value(a),value(b)) {
+                switch(keys[a.id] ?? nil,keys[b.id] ?? nil) {
                 case(nil,nil): return a.id<b.id
                 case(nil,_): return false
                 case(_,nil): return true

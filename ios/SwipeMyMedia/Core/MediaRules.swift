@@ -137,6 +137,16 @@ enum MediaRules {
             !eligible.isEmpty && processed == eligible.count && globalPending == 0)
     }
 
+    // New arrivals belong to Home; an already-open session retains its ID snapshot.
+    static func sessionProgress(_ ids:[String],decisions:[String:Decision])->Progress{
+        let members=Set(ids)
+        let processed=members.filter{ id in
+            guard let decision=decisions[id] else{return false}
+            return decision != .unsorted
+        }.count
+        return Progress(processed:processed,total:members.count,complete:!members.isEmpty && processed==members.count)
+    }
+
     static func thresholdAlert(unsorted: Int, threshold: Int, adequateAccess: Bool, scanComplete: Bool,
                                enabled: Bool, period: String, previousPeriod: String?) -> Bool {
         enabled && adequateAccess && scanComplete && unsorted > threshold && period != previousPeriod

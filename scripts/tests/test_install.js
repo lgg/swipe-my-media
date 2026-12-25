@@ -1,0 +1,54 @@
+"use strict";
+const assert=require("node:assert/strict");
+const fs=require("node:fs");
+const path=require("node:path");
+const vm=require("node:vm");
+const script=fs.readFileSync(path.join(__dirname,"../../pages/install.js"),"utf8");
+const html=fs.readFileSync(path.join(__dirname,"../../pages/index.html"),"utf8");
+const source="https://lgg.github.io/swipe-my-media/source.json";
+async function fixture(tag,userAgent="iPhone"){
+    const elements=new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],{
+        hidden:true,attributes:{},callbacks:{},setAttribute(name,value){this.attributes[name]=value;},addEventListener(name,fn){this.callbacks[name]=fn;}
+    }]));
+    elements.get("source").value=source;
+    const context=vm.createContext({
+        document:{getElementById:id=>elements.get(id),querySelectorAll:()=>[]},
+        navigator:{userAgent,platform:"",maxTouchPoints:0},
+        fetch:async()=>({ok:true,json:async()=>({tag})})
+    });
+    vm.runInContext(script,context);
+    await new Promise(resolve=>setImmediate(resolve));
+    return {elements,context};
+}
+(async()=>{
+    const {elements,context}=await fixture("v23.4.5");
+    const ipa="https://github.com/lgg/swipe-my-media/releases/download/v23.4.5/SwipeMyMedia-ios.ipa";
+    assert.equal(elements.get("ios").hidden,false);
+    assert.equal(elements.get("android").hidden,true);
+    elements.get("android-tab").callbacks.click();
+    assert.equal(elements.get("android").hidden,false);
+    assert.equal(elements.get("ios").hidden,true);
+    assert.equal(elements.get("ipa").href,ipa);
+    assert.equal(elements.get("version").textContent,"v23.4.5");
+    for(const id of ["altstore","sidestore"]){
+        const url=new URL(elements.get(id).href);
+        assert.equal(url.searchParams.get("url"),source);
+        assert.equal(url.hostname,"source");
+    }
+    for(const [id,scheme] of Object.entries({feather:"feather",ksign:"ksign",nexstore:"nexstore",ensign:"enq-app",batsign:"batsign",signos:"signos"})){
+        assert.equal(elements.get(id).href,scheme+"://source/"+source);
+        assert.equal(elements.get(id).hidden,false);
+    }
+    for(const id of ["trollstore","livecontainer"]){
+        const url=new URL(elements.get(id).href);
+        assert.equal(url.hostname,"install");
+        assert.equal(url.searchParams.get("url"),ipa);
+    }
+    assert.equal(elements.get("more-installers").hidden,false);
+    assert.throws(()=>vm.runInContext('releaseLinks("v1.0.0","https://example.org/source.json")',context),/invalid source/);
+    const invalid=await fixture("v1.0.1-rc.1","Android");
+    assert.equal(invalid.elements.get("more-installers").hidden,true);
+    assert.equal(invalid.elements.get("ipa").hidden,true);
+    assert.equal(invalid.elements.get("version").textContent,"No verified release available");
+    console.log("Installer routes: dynamic stable release, exact canonical source, encoded queries, platform switch and invalid metadata passed.");
+})().catch(error=>{console.error(error);process.exitCode=1;});

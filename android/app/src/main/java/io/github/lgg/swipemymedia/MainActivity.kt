@@ -35,10 +35,10 @@ class MainActivity: ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            LaunchedEffect(Unit){access=accessAvailable()}
+            LaunchedEffect(controller.prefs.includeVideos){access=accessAvailable();controller.setAccess(access,fullAccess())}
             val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
-                access=accessAvailable();controller.setAccess(fullAccess())
-                if(access){controller.observe();controller.refresh()}
+                access=accessAvailable();val changed=controller.setAccess(access,fullAccess())
+                if(access&&!changed){controller.observe();controller.refresh()}
             }
             val operations=rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){
                 controller.nativeResult(it.resultCode==Activity.RESULT_OK)
@@ -63,12 +63,11 @@ class MainActivity: ComponentActivity() {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)){SwipeApp(controller,access,requestAccess,native,{directory.launch(null)})}
             }
         }
-        controller.setAccess(fullAccess())
-        if(accessAvailable()){controller.observe();controller.refresh()}
+        controller.setAccess(accessAvailable(),fullAccess())
     }
     override fun onResume(){
         super.onResume()
-        access=accessAvailable();controller.setAccess(fullAccess())
+        access=accessAvailable();controller.setAccess(accessAvailable(),fullAccess())
         if(access)controller.onForeground()
     }
 }
