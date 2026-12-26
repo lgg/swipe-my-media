@@ -282,12 +282,25 @@ private struct FormatChoice:View{
     let id:String
     let key:WritableKeyPath<Preferences,String>
     let values:[String]
+    private var selection:Binding<String>{
+        Binding<String>(
+            get:{model.preferences[keyPath:key]},
+            set:{value in model.update{preferences in preferences[keyPath:key]=value}}
+        )
+    }
+    private func optionLabel(_ value:String)->String{
+        switch value{
+        case "automatic":return L("automatic")
+        case "12":return L("time_12")
+        case "24":return L("time_24")
+        default:return value
+        }
+    }
+    private var preview:String{dateTimeText(Date(),preferences:model.preferences)}
     var body:some View{
         VStack(alignment:.leading,spacing:4){
-            LabeledChoice(title:L(id),selection:Binding(get:{model.preferences[keyPath:key]},set:{value in model.update{$0[keyPath:key]=value}}),values:values,label:{value in
-                value=="automatic" ? L(value):value=="12" ? L("time_12"):value=="24" ? L("time_24"):value
-            })
-            Text(dateTimeText(Date(),preferences:model.preferences)).font(.caption).foregroundStyle(.secondary)
+            LabeledChoice<String>(title:L(id),selection:selection,values:values,label:optionLabel)
+            Text(preview).font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -295,7 +308,8 @@ private struct SwipeChoice:View{
     @ObservedObject var model:AppModel
     let direction:Direction
     var body:some View{
-        LabeledChoice(title:L("swipe_"+direction.rawValue),selection:Binding(get:{model.preferences.bindings[direction] ?? .none},set:{value in model.update{$0.bindings[direction]=value}}),values:SortAction.allCases,label:{$0.label})
+        let selection=Binding<SortAction>(get:{model.preferences.bindings[direction] ?? .none},set:{value in model.update{$0.bindings[direction]=value}})
+        LabeledChoice<SortAction>(title:L("swipe_"+direction.rawValue),selection:selection,values:SortAction.allCases,label:{$0.label})
     }
 }
 private struct MediaAccessButton:View{
