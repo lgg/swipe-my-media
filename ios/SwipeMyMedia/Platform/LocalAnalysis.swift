@@ -21,7 +21,7 @@ struct LocalAnalysis {
         for (index,row) in candidates.enumerated(){
             if Task.isCancelled{return ([],unreadable)}
             await progress(index,candidates.count)
-            if let old=cached(row),let hash=old.digest,let bytes=old.verifiedBytes{groups[hash,default:[]].append(candidate(row,bytes:bytes,sync:sync,albumMembership:true));continue}
+            if let old=cached(row),let hash=old.digest,let bytes=old.verifiedBytes{groups[hash,default:[]].append(candidate(row,bytes:bytes,sync:sync));continue}
             guard let asset=library.asset(row.id)else{unreadable+=1;continue}
             let resources=library.mediaResources(asset)
             guard !resources.isEmpty else{unreadable+=1;continue}
@@ -34,11 +34,18 @@ struct LocalAnalysis {
                 }
                 let digest=SHA256.hash(data:Data(pieces.sorted().joined(separator:"\n").utf8)).map{String(format:"%02x",$0)}.joined()
                 save(row,digest:digest,bytes:size)
-                groups[digest,default:[]].append(candidate(row,bytes:size,sync:sync,albumMembership:true))
-            }catch{unreadable+=1;continue}
+                groups[digest,default:[]].append(candidate(row,bytes:size,sync:sync))
+            }catch{if Task.isCancelled{return ([],unreadable)};unreadable+=1;continue}
         }
         await progress(candidates.count,candidates.count)
-        return (groups.filter{$0.value.count>1}.map{DuplicateGroup(digest:$0.key,items:$0.value)}.sorted{$0.digest<$1.digest},unreadable)
+        let knownRows=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0)})
+        var duplicates=[DuplicateGroup]()
+        for (digest,items) in groups where items.count>1{
+            if Task.isCancelled{return ([],unreadable)}
+            let enriched=items.compactMap{item in knownRows[item.id].map{candidate($0,bytes:item.bytes,sync:sync,albumMembership:true)}}
+            duplicates.append(DuplicateGroup(digest:digest,items:enriched))
+        }
+        return (duplicates.sorted{$0.digest<$1.digest},unreadable)
     }
     func series(_ rows:[AssetRow],sync:Bool,progress:@MainActor (Int,Int)->Void) async -> ([[Candidate]],Int){
         var unreadable=0
@@ -58,13 +65,19 @@ struct LocalAnalysis {
         return (AnalysisRules.series(eligible,hashes:hashes),unreadable)
     }
     private func thumbnail(_ asset:PHAsset) async -> UIImage?{
-        await withCheckedContinuation{continuation in
-            let options=PHImageRequestOptions();options.isNetworkAccessAllowed=false;options.deliveryMode = .highQualityFormat
-            library.imageManager.requestImage(for:asset,targetSize:CGSize(width:32,height:32),contentMode:.aspectFit,options:options){image,info in
-                if info?[PHImageResultIsDegradedKey] as? Bool == true{return}
-                continuation.resume(returning:image)
+        let read=ThumbnailRead(manager:library.imageManager)
+        return await withTaskCancellationHandler(operation:{
+            await withCheckedContinuation{continuation in
+                guard read.start(continuation) else{return}
+                let options=PHImageRequestOptions();options.isNetworkAccessAllowed=false;options.deliveryMode = .highQualityFormat
+                let id=library.imageManager.requestImage(for:asset,targetSize:CGSize(width:32,height:32),contentMode:.aspectFit,options:options){image,info in
+                    if info?[PHImageCancelledKey] as? Bool == true || info?[PHImageErrorKey] != nil{read.finish(nil);return}
+                    if info?[PHImageResultIsDegradedKey] as? Bool == true{return}
+                    read.finish(image)
+                }
+                read.register(id)
             }
-        }
+        },onCancel:{read.cancel()})
     }
     private func perceptual(_ image:UIImage)->UInt64?{
         guard let cg=image.cgImage else{return nil}
@@ -76,5 +89,33 @@ struct LocalAnalysis {
         guard success else{return nil}
         let average=Double(bytes.map(Int.init).reduce(0,+))/64
         return bytes.enumerated().reduce(UInt64(0)){Double($1.element)>=average ? $0 | (1 << $1.offset):$0}
+    }
+}
+
+// A callback can race task cancellation or arrive before requestImage returns its ID.
+private final class ThumbnailRead:@unchecked Sendable{
+    private let manager:PHImageManager
+    private let lock=NSLock()
+    private var continuation:CheckedContinuation<UIImage?,Never>?
+    private var id:PHImageRequestID?
+    private var finished=false
+    private var cancelled=false
+    init(manager:PHImageManager){self.manager=manager}
+    func start(_ next:CheckedContinuation<UIImage?,Never>)->Bool{
+        lock.lock()
+        if finished{lock.unlock();next.resume(returning:nil);return false}
+        continuation=next;lock.unlock();return true
+    }
+    func register(_ request:PHImageRequestID){
+        lock.lock();id=request;let stop=cancelled;lock.unlock()
+        if stop{manager.cancelImageRequest(request)}
+    }
+    func finish(_ image:UIImage?){
+        lock.lock();guard !finished else{lock.unlock();return}
+        finished=true;let next=continuation;continuation=nil;lock.unlock();next?.resume(returning:image)
+    }
+    func cancel(){
+        lock.lock();cancelled=true;let request=id;lock.unlock()
+        finish(nil);if let request{manager.cancelImageRequest(request)}
     }
 }

@@ -2,7 +2,7 @@ name: Native verification
 on:
   # This single release branch is enabled only for the final native verification.
   push:
-    branches: [fix/v1.0.1]
+    branches: [fix/v1.0.2]
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,7 +30,10 @@ jobs:
         working-directory: android
         shell: pwsh
         run: |
-          gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --no-daemon
+          # Debug and release KSP share the Room schema export directory. Generate sequentially.
+          gradle :app:testDebugUnitTest :app:lintDebug --no-daemon --no-parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gradle :app:assembleRelease --no-daemon --no-parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Sign and verify APK
         env:

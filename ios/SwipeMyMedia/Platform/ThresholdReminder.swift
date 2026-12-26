@@ -42,7 +42,8 @@ enum ReminderSchedule{
                 let db=try LibraryDatabase.persistent()
                 let known=Dictionary(uniqueKeysWithValues:try db.assets().map{($0.id,$0)})
                 var unsorted=0
-                try PhotoLibrary().enumerate{rows,_,_ in
+                let library=PhotoLibrary()
+                try library.enumerate(library.visibleAssets()){rows,_,_ in
                     try Task.checkCancellation()
                     for row in rows{
                         let old=known[row.id]

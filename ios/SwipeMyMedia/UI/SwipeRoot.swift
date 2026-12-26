@@ -48,7 +48,6 @@ struct SwipeRoot:View{
     @ObservedObject var model:AppModel
     @Environment(\.colorScheme) var colors
     @State private var wizard=false
-    @State private var overflow=false
     @State private var analysisMode:Bool?=nil
     var body:some View{
         ZStack{
@@ -111,8 +110,9 @@ struct SwipeRoot:View{
         HStack{
                         Text(model.section.label).font(.title2.bold());Spacer()
                         if !model.preferences.bottomNavigation{ForEach(model.preferences.sections,id:\.self){section in IconButton(mark:section.icon,label:section.label){model.section=section}}}
-                        IconButton(mark:.more,label:L("overflow")){overflow=true}
-                            .popover(isPresented:$overflow){VStack{ForEach(Section.allCases,id:\.self){section in Button(section.label){model.section=section;overflow=false}.padding(8)}}.padding()}
+                        Menu{
+                            ForEach(Section.allCases,id:\.self){section in Button(section.label){model.section=section}}
+                        }label:{AppIcon(mark:.more,label:L("overflow")).frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel(L("overflow"))
                     }.padding(.horizontal,12)
     }
 }
@@ -243,7 +243,7 @@ struct PhotoThumbnail:View{
 }
 struct Viewer:View{
     @ObservedObject var model:AppModel
-    @State var translation:CGSize = .zero
+    @GestureState var translation:CGSize = .zero
     @State var albumPicker=false
     @State var mediaZoom:CGFloat=1
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -275,18 +275,17 @@ struct Viewer:View{
                             .task(id:row.id){await model.resolveSize(row)}
                             .offset(translation)
                             .rotationEffect(.degrees(reduceMotion ? 0:translation.width/45))
-                            .gesture(DragGesture(minimumDistance:16).onChanged{value in if mediaZoom<=1{translation=value.translation}}.onEnded{value in
+                             .gesture(DragGesture(minimumDistance:16).updating($translation){value,state,_ in if mediaZoom<=1{state=value.translation}}.onEnded{value in
                                 let horizontal=abs(value.translation.width)>=abs(value.translation.height)
                                 let threshold=(horizontal ? geo.size.width:geo.size.height)*(model.preferences.sensitivity == .easy ? 0.13:model.preferences.sensitivity == .strict ? 0.33:0.22)
                                 if mediaZoom<=1 && max(abs(value.translation.width),abs(value.translation.height))>=threshold{perform(mapped(value.translation))}
-                                withAnimation(reduceMotion ? nil:.spring(response:0.28,dampingFraction:0.8)){translation = .zero}
                             })
                             .accessibilityAction(named:Text(L("keep"))){perform(.keep)}
                             .accessibilityAction(named:Text(L("trash"))){perform(.trash)}
                             .accessibilityAction(named:Text(L("album"))){perform(.album)}
                             .accessibilityAction(named:Text(L("favorite"))){perform(.favorite)}
                             .accessibilityAction(named:Text(L("skip"))){perform(.skip)}
-                        if abs(translation.width)+abs(translation.height)>18{let action=mapped(translation);AppIcon(mark:action.icon,label:action.label,color:action.tint).padding(12).background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius:12))}
+                        if abs(translation.width)+abs(translation.height)>18{SwipeFeedback(action:mapped(translation),showLabel:model.preferences.swipeActionLabels).padding(12).allowsHitTesting(false)}
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
                 if model.preferences.quickAlbums{ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(model.albums.filter{model.albumPreferences[$0.id] != nil}.sorted{a,b in
@@ -304,7 +303,7 @@ struct Viewer:View{
                 Spacer()
             }
         }.padding(12)
-        .onChange(of:model.current?.id){id in mediaZoom=1;translation = .zero;if id==nil{model.completeCatalog()}}
+        .onChange(of:model.current?.id){id in mediaZoom=1;if id==nil{model.completeCatalog()}}
         .onChange(of:model.scanComplete){done in if done&&model.current==nil{model.completeCatalog()}}
         .sheet(isPresented:$albumPicker){AlbumPicker(model:model){ids in albumPicker=false;model.chooseAlbums(ids)}}
     }
@@ -314,7 +313,7 @@ struct Viewer:View{
         if model.preferences.availability{Text(L(model.localAvailability[row.id].map{$0 ? "local_available":"cloud_available"} ?? "availability_unknown"))}
     }
     func mapped(_ move:CGSize)->SortAction{
-        let d:Direction=abs(move.width)>abs(move.height) ? (move.width>0 ? .right:.left):(move.height>0 ? .down:.up)
+        let d:Direction=abs(move.width)>=abs(move.height) ? (move.width>0 ? .right:.left):(move.height>0 ? .down:.up)
         return model.preferences.bindings[d] ?? .none
     }
     func perform(_ action:SortAction){
@@ -535,8 +534,9 @@ struct TrashView:View{
             else{
                 HStack{let photos=model.pending.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
                     VStack(alignment:.leading){Text(String(format:L("story_photos"),photos));Text(String(format:L("story_videos"),model.pending.count-photos))}
-                    Spacer();let total=byteText(model.pending.compactMap(\.bytes).reduce(0,+));Text(model.pending.contains(where:{$0.bytes==nil}) ? String(format:L("partial_size"),total):total);Button(L("clear_queue")){clear=true}.disabled(model.busy)
+                    Spacer();let total=byteText(model.pending.compactMap(\.bytes).reduce(0,+));Text(model.pending.contains(where:{$0.bytes==nil}) ? String(format:L("partial_size"),total):total) 
                 }
+                Button(L("clear_queue")){clear=true}.buttonStyle(.bordered).disabled(model.busy).frame(maxWidth:.infinity,alignment:.trailing)
                 ScrollView(.horizontal,showsIndicators:false){HStack{Button(L("all")){selectedPeriod=nil}.buttonStyle(.bordered);ForEach(groups,id:\.0){name,_ in Button(name){selectedPeriod=name}.buttonStyle(.bordered).tint(selectedPeriod==name ? Color(rgb:model.preferences.accent):.secondary)}}}
                 ScrollView{LazyVStack(alignment:.leading){
                     ForEach(groups.filter{selectedPeriod==nil||$0.0==selectedPeriod},id:\.0){name,items in
@@ -551,7 +551,7 @@ struct TrashView:View{
                         }
                     }
                 }}
-                Button(L("confirm_trash")){confirm=true}.buttonStyle(.borderedProminent).disabled(model.busy || !model.pending.contains{$0.present})
+                Button{confirm=true}label:{Text(L("confirm_trash")).foregroundStyle(.white).multilineTextAlignment(.center).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent).tint(Color(rgb:0xB3261E)).disabled(model.busy || !model.pending.contains{$0.present})
             }
         }.padding(12)
         .alert(L("confirm_trash"),isPresented:$confirm){Button(L("confirm"),role:.destructive){model.trash(model.pending.filter(\.present))};Button(L("cancel"),role:.cancel){}}message:{Text(L("trash_explanation"))}
@@ -580,16 +580,18 @@ struct Statistics:View{
 struct PracticeCard:View{
     @ObservedObject var model:AppModel
     @State var direction:Direction?
+    @GestureState private var offset:CGSize = .zero
+    private func mappedDirection(_ move:CGSize)->Direction{
+        abs(move.width)>=abs(move.height) ? (move.width>0 ? .right:.left):(move.height>0 ? .down:.up)
+    }
     var body:some View{
-        let action=direction.flatMap{model.preferences.bindings[$0]}
+        let preview=max(abs(offset.width),abs(offset.height))>18 ? mappedDirection(offset):direction
+        let action=preview.flatMap{model.preferences.bindings[$0]}
         RoundedRectangle(cornerRadius:12).fill(.primary.opacity(0.08)).frame(height:160)
-            .overlay(VStack{if let action{AppIcon(mark:action.icon,label:action.label,color:action.tint).frame(width:44,height:44)};Text(action?.label ?? L("practice_card"))})
-            .gesture(DragGesture().onEnded{value in
+             .overlay{if let action{SwipeFeedback(action:action,showLabel:model.preferences.swipeActionLabels)}else{Text(L("practice_card"))}}
+            .gesture(DragGesture().updating($offset){value,state,_ in state=value.translation}.onEnded{value in
                 let move=value.translation
-                if max(abs(move.width),abs(move.height))>40{
-                    let direction:Direction=abs(move.width)>abs(move.height) ? (move.width>0 ? .right:.left):(move.height>0 ? .down:.up)
-                    self.direction=direction
-                }
+                if max(abs(move.width),abs(move.height))>40{direction=mappedDirection(move)}
             })
     }
 }
@@ -620,5 +622,18 @@ struct AchievementsView:View{
                 }
             }}
         }
+    }
+}
+
+private struct SwipeFeedback:View{
+    let action:SortAction
+    let showLabel:Bool
+    var body:some View{
+        VStack(spacing:6){
+            AppIcon(mark:action.icon,label:action.label,color:action.tint).frame(width:40,height:40)
+            if showLabel{Text(action.label).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center).foregroundStyle(Color(rgb:0xE7E7E7))}
+        }.padding(.horizontal,16).padding(.vertical,10)
+            .background(Color(rgb:0x18181B),in:RoundedRectangle(cornerRadius:14))
+            .accessibilityElement(children:.ignore).accessibilityLabel(action.label)
     }
 }

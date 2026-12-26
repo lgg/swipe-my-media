@@ -45,3 +45,51 @@ The production key is PKCS12 and is read from the four configured GitHub signing
 secrets. The pipeline verifies the APK certificate and, for subsequent releases,
 compares it with the previous published APK. Promotion accepts only a successful
 native verification run with the identical Git tree and never rebuilds it.
+
+## v1.0.2 regression scope (Issue #6)
+
+The setup wizard covers persistent configuration, including date/time formats,
+navigation ordering, swipe action labels and notification time. Operations
+(reset, open settings, feedback, star) remain outside onboarding; conditional
+story offers and platform-only controls appear only where applicable.
+English is the sole supported language and is displayed as a locked choice.
+ 
+PhotoKit keeps a fetch-result baseline and queues affected identifiers across
+changes. A full reconciliation is required on initial access, authorization
+changes or nonincremental details. Incremental work queries and reconciles
+only those identifiers. Restricted/hidden items are not treated as proven
+deleted. Cancelled work is retried and the main-actor view catches up even
+if the previous worker wrote some rows before cancellation.
+ 
+Android schema v2 adds date provenance without deleting existing data. The
+priority is valid MediaStore capture date, supported EXIF/video metadata,
+MediaStore import date, then modification date; the last two are labeled as
+fallbacks and excluded from capture-time series matching. Unknown remains
+unknown when no valid source is available. Generation-matched rows reuse
+resolved dates. No filename-derived date guesses.
+ 
+Series comparisons stop beyond the original 15-second window and preserve
+the comparison threshold; duplicate groups require exact resource digests.
+Native unit suites exercise date resolution, preference migration, locked Home
+navigation, long series, revision safety and a 7,000-asset incremental fixture.
+Physical iOS/Android UI, permission transitions, real PhotoKit notifications,
+and OEM metadata still need owner acceptance; simulator/unit results do not
+prove those device behaviors.
+
+### Source-audit traceability
+
+| Issue | Implementation / regression coverage |
+| --- | --- |
+| IOS-01–05, 08, 10 | Shared visible iOS selector labels, locked language, media access and independently bound direction/catalog controls; resource checks. |
+| IOS-06–07, 11, AND-01 | Targeted copy, date/time previews, reminder time, setup preference inventory; both native settings stores. |
+| IOS-09 | Enabled/disabled navigation lists, drag and accessible reorder actions, persisted Home invariant; native preference tests. |
+| IOS-12–13 | Native iOS Menu, recognizable actions, feedback and author/project URLs; shared contract checks. |
+| IOS-14 | Fetch baseline, coalesced IDs, targeted persistence/in-memory updates, completion state, generation and cancellation handling; plan and 7,000-row tests. |
+| AND-02 | Non-destructive schema migration, capture/embedded/import/modified precedence, generation cache and viewer labels; date and state tests. |
+| UX-01–02 | Live backed feedback, migrated label toggle, practice preview, red system trash and secondary clear; source contract plus native preference and state tests. |
+| PERF-01 | Bounded recent series comparison, exact digest and post-group album lookup, cancellation-safe thumbnail reads, cached derived catalogs and targeted viewer progress; scale and revision tests. |
+
+Static checks verify control wiring and resource references, not visual layout.
+Manual acceptance should include narrow/large text layouts, theme changes,
+native permission dialogs, reorder gestures, PhotoKit notification arrival and
+real OEM date metadata.

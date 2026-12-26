@@ -99,8 +99,10 @@ class AppController(application: Application,private val savedState:SavedStateHa
     val scopedMedia by derivedStateOf{MediaRules.eligible(media,prefs.eligibility,scope)}
     val catalogs by derivedStateOf{Catalogs.ordered(Catalogs.build(namespace(),scopedMedia,prefs.mode,batches),prefs.catalogOrder)}
     val canUndo get()=!busy && history.any{!it.undone&&!it.invalidated}
-    val viewerProgress by derivedStateOf{MediaRules.sessionProgress(activeCatalog?.assets.orEmpty().map{it.id}+queueIDs,
-        rows.associate{it.id to Decision.valueOf(it.decision)})}
+    val viewerProgress by derivedStateOf{
+        val ids=activeCatalog?.assets.orEmpty().map{it.id}+queueIDs
+        MediaRules.sessionProgress(ids,ids.distinct().mapNotNull{id->rowById[id]?.let{id to Decision.valueOf(it.decision)}}.toMap())
+    }
     val current get():AssetRow? {
         if(!hasAccess)return null
         val known=rowById;val skipped=skippedIDs.toHashSet()
@@ -152,7 +154,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
                 val seen=HashSet<String>()
                 var changed=0
                 val first=previous.isEmpty()
-                library.enumerate(source,onDiscovered={total->withContext(Dispatchers.Main){discovered=total;if(first&&total>0)indexStatus=true}}){batch,count->
+                library.enumerate(source,known=previous,onDiscovered={total->withContext(Dispatchers.Main){discovered=total;if(first&&total>0)indexStatus=true}}){batch,count->
                     changed+=state.reconcile(batch)
                     seen.addAll(batch.map{it.id})
                     withContext(Dispatchers.Main){indexed=count;if(changed>0)indexStatus=true}

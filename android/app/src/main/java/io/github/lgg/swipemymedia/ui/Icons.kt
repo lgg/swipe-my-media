@@ -18,7 +18,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-enum class Mark { HOME, TRASH, STATS, SETTINGS, GUIDE, HISTORY, AWARD, BACK, UNDO, MORE, KEEP, ALBUM, SKIP, FAVORITE, EMPTY, GRID, LIST, SHUFFLE, SERIES, DUPLICATES, SEARCH, MUTE, SOUND, PLAY, PAUSE, ADD, CLOSE }
+enum class Mark { HOME, TRASH, STATS, SETTINGS, GUIDE, HISTORY, AWARD, BACK, UNDO, MORE, KEEP, ALBUM, SKIP, FAVORITE, EMPTY, GRID, LIST, SHUFFLE, SERIES, DUPLICATES, SEARCH, MUTE, SOUND, PLAY, PAUSE, ADD, CLOSE, REORDER }
 @Composable fun AppIcon(mark:Mark,label:String,modifier:Modifier=Modifier,color:Color=LocalContentColor.current) {
     Canvas(modifier.size(24.dp).semantics{contentDescription=label}) {
         scale(size.width/24f,size.height/24f,pivot=Offset.Zero) {
@@ -57,6 +57,7 @@ enum class Mark { HOME, TRASH, STATS, SETTINGS, GUIDE, HISTORY, AWARD, BACK, UND
                 Mark.PAUSE->{line(9f,5f,9f,19f);line(15f,5f,15f,19f)}
                 Mark.ADD->{line(5f,12f,19f,12f);line(12f,5f,12f,19f)}
                 Mark.CLOSE->{line(6f,6f,18f,18f);line(18f,6f,6f,18f)}
+                Mark.REORDER->{for(y in listOf(7f,12f,17f))line(5f,y,19f,y)}
             }
         }
     }

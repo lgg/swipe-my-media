@@ -107,3 +107,40 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         for order in fixture["orders"].values():
             self.assertEqual(set(order), set(ids))
+
+    def test_issue6_visible_settings_and_wizard_contract(self):
+        ios=(ROOT / "ios/SwipeMyMedia/UI/SettingsView.swift").read_text(encoding="utf-8")
+        android=(ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/ui/Settings.kt").read_text(encoding="utf-8")
+        self.assertIn("Text(title).font",ios)
+        self.assertIn("Picker(title,selection:",ios)
+        for key in ("LockedLanguage","FormatChoice","NavigationChoices","ReminderTime"):
+            self.assertGreaterEqual(ios.count(key+"("),2,key)
+            self.assertGreaterEqual(android.count(key+"("),2,key)
+        for url in ("https://t.me/f_contact_bot","https://github.com/lgg","https://github.com/lgg/swipe-my-media"):
+            self.assertIn(url,ios)
+            self.assertIn(url,android)
+        self.assertIn('L("swipe_"+direction.rawValue)',ios)
+        self.assertIn("customActions",android)
+        self.assertIn(".onDrop(of:[type]",ios)
+        root=(ROOT / "ios/SwipeMyMedia/UI/SwipeRoot.swift").read_text(encoding="utf-8")
+        self.assertNotIn(".popover(isPresented: $overflow",root)
+        self.assertIn("SwipeFeedback(action:mapped(translation)",root)
+        self.assertIn("0xB3261E",root)
+        kotlin=(ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/ui/SwipeApp.kt").read_text(encoding="utf-8")
+        self.assertIn("SwipeFeedback(action,c.prefs.swipeActionLabels",kotlin)
+        self.assertIn("0xffb3261e",kotlin.lower())
+
+    def test_issue6_android_date_schema_migration_preserves_rows(self):
+        import sqlite3
+        source=(ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/data/LibraryDatabase.kt").read_text()
+        sql=re.search(r'db.execSQL\("(ALTER TABLE assets ADD COLUMN dateSource[^"]+)"\)',source)
+        self.assertIsNotNone(sql)
+        db=sqlite3.connect(":memory:")
+        try:
+            db.execute("CREATE TABLE assets(id TEXT PRIMARY KEY, created INTEGER, decision TEXT)")
+            db.execute("INSERT INTO assets VALUES ('shot', NULL, 'PENDING')")
+            db.execute(sql.group(1))
+            self.assertEqual(db.execute("SELECT id, created, decision, dateSource FROM assets").fetchall(),
+                             [('shot',None,'PENDING','LEGACY')])
+        finally:
+            db.close()

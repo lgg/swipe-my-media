@@ -58,10 +58,16 @@ enum AnalysisRules{
             .sorted{a,b in a.created==b.created ? a.id<b.id : (a.created ?? 0)<(b.created ?? 0)}
         var result=[[Candidate]]()
         for candidate in sorted {
-            if let last=result.last,last.contains(where:{old in
-                guard let date=candidate.created,let other=old.created,let x=hashes[candidate.id],let y=hashes[old.id] else{return false}
-                return (0...15_000).contains(date-other) && (x^y).nonzeroBitCount<=8
-            }){result[result.count-1].append(candidate)}else{result.append([candidate])}
+            var match=false
+            if let last=result.last,let date=candidate.created,let hash=hashes[candidate.id]{
+                for old in last.reversed(){
+                    guard let other=old.created,let previous=hashes[old.id] else{continue}
+                    let (distance,overflow)=date.subtractingReportingOverflow(other)
+                    if overflow || distance>15_000{break}
+                    if (hash^previous).nonzeroBitCount<=8{match=true;break}
+                }
+            }
+            if match{result[result.count-1].append(candidate)}else{result.append([candidate])}
         }
         return result.filter{$0.count>1}
     }
@@ -101,9 +107,12 @@ struct DuelState:Codable,Equatable{
 struct DuelStore{
     var defaults:UserDefaults = .standard
     func read(_ key:String,ids:[String])->DuelState{
+        let validIDs=Set(ids)
+        func valid(_ step:DuelStep)->Bool{
+            (1...ids.count).contains(step.next) && validIDs.contains(step.champion) && step.retained.union(step.untouched).isSubset(of:validIDs)
+        }
         guard let data=defaults.data(forKey:key),let state=try? JSONDecoder().decode(DuelState.self,from:data),
-            state.step.next>=1,state.step.next<=ids.count,ids.contains(state.step.champion),
-            state.step.retained.union(state.step.untouched).union(state.selected).isSubset(of:Set(ids)) else{return .start(ids)}
+            valid(state.step),state.undo.allSatisfy(valid),state.selected.isSubset(of:validIDs) else{return .start(ids)}
         return state
     }
     func save(_ key:String,_ state:DuelState)throws{defaults.set(try JSONEncoder().encode(state),forKey:key)}

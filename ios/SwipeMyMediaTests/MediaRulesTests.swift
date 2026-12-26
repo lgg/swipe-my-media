@@ -127,17 +127,48 @@ final class MediaRulesTests: XCTestCase {
         XCTAssertTrue(defaults.progress && defaults.creationDate && defaults.fileSize && defaults.availability)
         XCTAssertFalse(defaults.filename || defaults.actionButtons || defaults.quickAlbums)
     }
-    func testRefreshGateCoalescesChanges(){
-        var gate=RefreshGate()
-        XCTAssertTrue(gate.request(authorized:true,occupied:false))
-        for _ in 0..<100{XCTAssertFalse(gate.request(authorized:true,occupied:true))}
-        XCTAssertTrue(gate.pending)
-        XCTAssertTrue(gate.request(authorized:true,occupied:false))
-        XCTAssertFalse(gate.pending)
-        gate.markPending()
-        XCTAssertFalse(gate.request(authorized:false,occupied:false))
-        XCTAssertFalse(gate.pending)
-        XCTAssertTrue(gate.request(authorized:true,occupied:false))
+    func testIncrementalRefreshCoalescesOnlyAffectedIdentifiersAndRetries(){
+        var plan=MediaRefreshPlan()
+        XCTAssertEqual(plan.take(),.full)
+        XCTAssertNil(plan.take())
+        plan.record(["screenshot"])
+        for _ in 0..<100{plan.record(["screenshot"])}
+        XCTAssertEqual(plan.take(),.changes(["screenshot"]))
+        plan.record(["changed","removed"])
+        plan.retry(.changes(["screenshot"]))
+        XCTAssertEqual(plan.take(),.changes(["screenshot","changed","removed"]))
+        XCTAssertFalse(plan.pending)
+        plan.record(["later"])
+        plan.requireFull()
+        XCTAssertEqual(plan.take(),.full)
+        plan.record(["duringFull"])
+        XCTAssertEqual(plan.take(),.changes(["duringFull"]))
+        plan.retry(.full)
+        XCTAssertEqual(plan.take(),.full)
+    }
+    func testChainedSeriesAndExtremeDates(){
+        let records=(0..<7000).map{Candidate(id:String($0),bytes:10,kind:.photo,created:Int64($0)*10_000,added:nil,favorite:false,albumMemberships:0)}
+        let hashes=Dictionary(uniqueKeysWithValues:records.map{($0.id,UInt64(0))})
+        XCTAssertEqual(AnalysisRules.series(records,hashes:hashes).first?.count,7000)
+        let extremes=[Candidate(id:"min",bytes:1,kind:.photo,created:Int64.min,added:nil,favorite:false,albumMemberships:0),Candidate(id:"max",bytes:1,kind:.photo,created:Int64.max,added:nil,favorite:false,albumMemberships:0)]
+        XCTAssertTrue(AnalysisRules.series(extremes,hashes:["min":0,"max":0]).isEmpty)
+    }
+    func testNavigationAndActionLabelMigration()throws{
+        var original=Preferences()
+        original.theme = .amoled;original.notificationMinute=555;original.sections=[.home,.guide,.settings]
+        let bytes=try JSONEncoder().encode(original)
+        var object=try XCTUnwrap(try JSONSerialization.jsonObject(with:bytes) as? [String:Any])
+        object.removeValue(forKey:"swipeActionLabels")
+        var decoded=try PreferenceStore.decode(JSONSerialization.data(withJSONObject:object))
+        XCTAssertTrue(decoded.swipeActionLabels)
+        XCTAssertEqual(decoded.theme,.amoled);XCTAssertEqual(decoded.notificationMinute,555)
+        decoded.moveSection(.settings,to:.home)
+        XCTAssertEqual(decoded.sections,[.settings,.home,.guide])
+        decoded.setSection(.home,enabled:false);XCTAssertTrue(decoded.sections.contains(.home))
+        decoded.setSection(.guide,enabled:false);decoded.setSection(.guide,enabled:true)
+        XCTAssertEqual(decoded.sections,[.settings,.home,.guide])
+        decoded.swipeActionLabels=false
+        XCTAssertFalse(try PreferenceStore.decode(JSONEncoder().encode(decoded)).swipeActionLabels)
     }
 
     func testScreenshotArrivalMaintainsUniqueCatalogKeys() throws{

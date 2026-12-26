@@ -130,4 +130,22 @@ final class LibraryDatabaseTests:XCTestCase {
         XCTAssertEqual(try store.assets().first{$0.id==shot.id}?.decision,Decision.unsorted.rawValue)
         XCTAssertEqual(try store.history().count,2)
     }
+    func testSingleScreenshotDeltaForLargeLibraryPreservesDecisions()throws{
+        let store=try LibraryDatabase(path:":memory:")
+        let rows=(0..<7000).map{AssetRow(id:"asset-\($0)",name:"photo.jpg",kind:MediaKind.photo.rawValue,created:Int64($0),added:1,bytes:100,revised:1)}
+        XCTAssertEqual(try store.reconcile(rows),7000)
+        try store.commit("asset-0",action:.trash)
+        try store.commit("asset-1",action:.keep)
+        let screenshot=AssetRow(id:"new",name:"Screenshot.png",kind:MediaKind.screenshot.rawValue,created:7_000,added:1,bytes:200,revised:2)
+        XCTAssertEqual(try store.reconcile([screenshot]),1)
+        XCTAssertEqual(try store.affectedAssets(["new"]).map(\.id),["new"])
+        XCTAssertEqual(try store.reconcile([screenshot]),0)
+        let changed=AssetRow(id:"asset-0",name:"changed.jpg",kind:MediaKind.photo.rawValue,created:0,added:1,bytes:100,revised:2)
+        XCTAssertEqual(try store.reconcile([changed]),1)
+        XCTAssertEqual(try store.affectedAssets(["asset-0"]).first?.decision,Decision.pending.rawValue)
+        try store.reconcileMissing(["asset-0"],hidden:[],fullAccess:false)
+        XCTAssertEqual(try store.pending().map(\.id),["asset-0"])
+        XCTAssertEqual(try store.history().count,2)
+        XCTAssertEqual(try store.assets().count,7000)
+    }
 }

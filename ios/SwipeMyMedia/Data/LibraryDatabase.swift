@@ -135,6 +135,9 @@ final class LibraryDatabase {
     func assets() throws -> [AssetRow] {
         try queue.read { db in try AssetRow.fetchAll(db, sql: "SELECT * FROM assets WHERE present=1") }
     }
+    func affectedAssets(_ ids:Set<String>)throws->[AssetRow]{
+        try queue.read{db in try ids.compactMap{try AssetRow.fetchOne(db,key:$0)}}
+    }
     func pending() throws -> [AssetRow] {
         try queue.read { db in try AssetRow.fetchAll(db, sql: "SELECT * FROM assets WHERE decision='pending' AND confirmedTrash=0 ORDER BY created DESC") }
     }

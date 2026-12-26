@@ -10,15 +10,27 @@ object AnalysisRules {
     fun exactGroups(candidates:List<Candidate>,hashes:Map<String,String>):List<DuplicateGroup> =
         candidates.filter{!hashes[it.id].isNullOrEmpty()}.groupBy{Pair(it.bytes,hashes.getValue(it.id))}
             .values.filter{it.size>1}.map{DuplicateGroup(hashes.getValue(it.first().id),it)}
+    private fun near(later:Long,earlier:Long):Boolean= later>=earlier && (earlier>Long.MAX_VALUE-15_000 || later<=earlier+15_000)
+    fun eligibleSeriesCandidates(all:List<Candidate>):List<Candidate>{
+        val dated=all.filter{it.created!=null&&(it.kind==Kind.PHOTO||it.kind==Kind.SCREENSHOT)}.sortedWith(compareBy<Candidate>{it.created}.thenBy{it.id})
+        return dated.filterIndexed{index,item->
+            val date=requireNotNull(item.created)
+            dated.getOrNull(index-1)?.created?.let{near(date,it)}==true ||
+                dated.getOrNull(index+1)?.created?.let{near(it,date)}==true
+        }
+    }
     fun series(candidates:List<Candidate>,hashes:Map<String,Long>):List<List<Candidate>>{
         val sorted=candidates.filter{it.kind==Kind.PHOTO||it.kind==Kind.SCREENSHOT}.filter{it.created!=null&&it.id in hashes}
             .sortedWith(compareBy<Candidate>{it.created}.thenBy{it.id})
         val result=mutableListOf<MutableList<Candidate>>()
         for(candidate in sorted){
             val last=result.lastOrNull()
-            if(last!=null&&last.any{old->requireNotNull(candidate.created)-requireNotNull(old.created) in 0..15_000 &&
-                java.lang.Long.bitCount(hashes.getValue(candidate.id) xor hashes.getValue(old.id))<=8})last.add(candidate)
-            else result.add(mutableListOf(candidate))
+            var match=false
+            if(last!=null)for(old in last.asReversed()){
+                if(!near(requireNotNull(candidate.created),requireNotNull(old.created)))break
+                if(java.lang.Long.bitCount(hashes.getValue(candidate.id) xor hashes.getValue(old.id))<=8){match=true;break}
+            }
+            if(match&&last!=null)last.add(candidate)else result.add(mutableListOf(candidate))
         }
         return result.filter{it.size>1}
     }
@@ -54,7 +66,9 @@ class DuelStore(context:android.content.Context){
         val step=decodeStep(j.getJSONObject("step"))
         val history=j.getJSONArray("undo")
         val state=DuelState(step,(0 until history.length()).map{decodeStep(history.getJSONObject(it))},readSet(j.getJSONArray("selected")))
-        require(step.next in 1..ids.size && step.champion in ids && (step.retained+step.untouched+state.selected).all{it in ids})
+        val validIDs=ids.toHashSet()
+        fun valid(s:DuelStep)=s.next in 1..ids.size && s.champion in validIDs && (s.retained+s.untouched).all{it in validIDs}
+        require(valid(step)&&state.undo.all(::valid)&&state.selected.all{it in validIDs})
         state
     }catch(_:Exception){DuelState.start(ids)}
     fun save(key:String,state:DuelState){
