@@ -6,6 +6,17 @@ enum CatalogOrder: String, Codable, CaseIterable { case oldest, newest, fewest, 
 enum AlbumOrder: String, Codable, CaseIterable { case recent, alphabetical }
 enum Section: String, Codable, CaseIterable { case home, deletionQueue, statistics, settings, guide, history, achievements }
 
+// The same pure insertion rule drives accessibility moves and drag previews.
+enum NavigationOrder{
+    static func moving(_ sections:[Section],_ section:Section,to index:Int)->[Section]{
+        guard let from=sections.firstIndex(of:section),sections.indices.contains(index),from != index else{return sections}
+        var next=sections;next.remove(at:from);next.insert(section,at:index);return next
+    }
+    static func slot(offset:Double,stride:Double,count:Int)->Int{
+        guard stride>0,count>0,offset.isFinite,stride.isFinite else{return 0}
+        return Int(max(0,min(Double(count-1),(offset/stride).rounded())))
+    }
+}
 enum PreferenceReset { case swipes, navigation }
 struct Preferences: Codable {
     mutating func reset(_ target:PreferenceReset){
@@ -20,7 +31,7 @@ struct Preferences: Codable {
     }
     mutating func moveSection(_ section:Section,to target:Section){
         guard section != target,let from=sections.firstIndex(of:section),let to=sections.firstIndex(of:target) else{return}
-        sections.remove(at:from);sections.insert(section,at:to)
+        sections=NavigationOrder.moving(sections,section,to:to)
     }
     var theme = Theme.system
     var accent: UInt32 = 0x26B96A

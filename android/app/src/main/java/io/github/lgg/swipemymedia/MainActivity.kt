@@ -32,12 +32,23 @@ class MainActivity: ComponentActivity() {
     }
     private fun accessAvailable():Boolean=mediaPermissions().any{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
     private fun fullAccess():Boolean=if(Build.VERSION.SDK_INT>=33)checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)==PackageManager.PERMISSION_GRANTED&&(!controller.prefs.includeVideos||checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)==PackageManager.PERMISSION_GRANTED)else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED
+    private fun fullLibraryAccess():Boolean=if(Build.VERSION.SDK_INT>=33)
+        checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)==PackageManager.PERMISSION_GRANTED &&
+        checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)==PackageManager.PERMISSION_GRANTED
+        else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED
+    private fun refreshAccess():Boolean {
+        access=accessAvailable()
+        return controller.setAccess(access,fullAccess(),fullLibraryAccess())
+    }
+    private fun openAppSettings(){
+        startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+packageName)))
+    }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            LaunchedEffect(controller.prefs.includeVideos){access=accessAvailable();controller.setAccess(access,fullAccess())}
+            LaunchedEffect(controller.prefs.includeVideos){refreshAccess()}
             val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
-                access=accessAvailable();val changed=controller.setAccess(access,fullAccess())
+                val changed=refreshAccess()
                 if(access&&!changed){controller.observe();controller.refresh()}
             }
             val operations=rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){
@@ -58,16 +69,30 @@ class MainActivity: ComponentActivity() {
                     }catch(_:Exception){controller.problem=R.string.error_access}
                 }
             }
-            val requestAccess={permissions.launch(mediaPermissions())}
+            val requestAccess:()->Unit={
+                if(!fullLibraryAccess()){
+                    val asked=getSharedPreferences("permission_prompts",MODE_PRIVATE)
+                    val selected=Build.VERSION.SDK_INT>=34 &&
+                        checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)==PackageManager.PERMISSION_GRANTED
+                    val missing=mediaPermissions().filter{it!=Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED && checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}
+                    if(!selected && asked.getBoolean("media_requested",false) &&
+                        missing.none{shouldShowRequestPermissionRationale(it)}){
+                        openAppSettings()
+                    }else{
+                        asked.edit().putBoolean("media_requested",true).apply()
+                        permissions.launch(mediaPermissions())
+                    }
+                }
+            }
             SwipeTheme(controller.prefs) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)){SwipeApp(controller,access,requestAccess,native,{directory.launch(null)})}
             }
         }
-        controller.setAccess(accessAvailable(),fullAccess())
+        refreshAccess()
     }
     override fun onResume(){
         super.onResume()
-        access=accessAvailable();controller.setAccess(accessAvailable(),fullAccess())
+        refreshAccess()
         if(access)controller.onForeground()
     }
 }

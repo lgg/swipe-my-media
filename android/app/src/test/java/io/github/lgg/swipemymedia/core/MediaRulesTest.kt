@@ -152,6 +152,23 @@ class MediaRulesTest {
         assertTrue(AnalysisRules.eligibleSeriesCandidates(extremes).isEmpty())
         assertTrue(AnalysisRules.series(extremes,mapOf("min" to 0L,"max" to 0L)).isEmpty())
     }
+    @Test fun defaultNavigationAndDragInsertion(){
+        val defaults=listOf(Section.HOME,Section.DELETION_QUEUE,Section.STATISTICS,Section.SETTINGS)
+        assertEquals(defaults,Preferences().sections)
+        assertEquals(0,NavigationOrder.slot(29f,60f,4))
+        assertEquals(1,NavigationOrder.slot(31f,60f,4))
+        assertEquals(3,NavigationOrder.slot(400f,60f,4))
+        assertEquals(0,NavigationOrder.slot(-100f,60f,4))
+        val moved=NavigationOrder.moving(defaults,Section.HOME,3)
+        assertEquals(listOf(Section.DELETION_QUEUE,Section.STATISTICS,Section.SETTINGS,Section.HOME),moved)
+        assertEquals(defaults,NavigationOrder.moving(moved,Section.HOME,0))
+        assertEquals(moved,NavigationOrder.moving(moved,Section.HISTORY,0))
+        assertEquals(defaults.toSet(),moved.toSet())
+        assertEquals(defaults,Preferences(sections=moved).reset(PreferenceReset.NAVIGATION).sections)
+        assertEquals(MediaAccessState.NONE,MediaAccessState.from(false,false))
+        assertEquals(MediaAccessState.LIMITED,MediaAccessState.from(true,false))
+        assertEquals(MediaAccessState.FULL,MediaAccessState.from(true,true))
+    }
     @Test fun navigationUsesEnabledListAndRetainsHome(){
         val original=Preferences(sections=listOf(Section.HOME,Section.GUIDE,Section.SETTINGS))
         val moved=original.moveSection(Section.SETTINGS,Section.HOME)

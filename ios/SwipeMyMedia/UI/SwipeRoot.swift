@@ -68,7 +68,7 @@ struct SwipeRoot:View{
                         case .statistics: Statistics(model:model)
                         case .settings: SettingsView(model:model,wizard:{wizard=true})
                         case .guide: GuideView(model:model)
-                        case .history: ScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();VStack(alignment:.trailing){Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption);if row.undone||row.invalidated{Text(L(row.undone ? "action_undone":"undo_unavailable")).font(.caption)}}}}}.padding()}
+                        case .history: GutterScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();VStack(alignment:.trailing){Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption);if row.undone||row.invalidated{Text(L(row.undone ? "action_undone":"undo_unavailable")).font(.caption)}}}}}.padding()}
                         case .achievements: AchievementsView(model:model)
                         }
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -127,7 +127,7 @@ struct HomeView:View{
         if !model.access{
             VStack{Text(L("access"));Button(L("grant_access")){model.requestAccess()}}.frame(maxWidth:.infinity,maxHeight:.infinity)
         }else{
-            ScrollView{
+            GutterScrollView{
             VStack(spacing:10){
                 header
                 let progress=overall
@@ -471,7 +471,7 @@ struct AlbumPicker:View{
         VStack{
             HStack{Text(L("album_picker")).font(.headline);Spacer();IconButton(mark:.close,label:L("cancel")){dismiss()}}
             TextField(L("album_search"),text:$query).textFieldStyle(.roundedBorder)
-            ScrollView{LazyVGrid(columns:[GridItem(.adaptive(minimum:100))]){
+            GutterScrollView{LazyVGrid(columns:[GridItem(.adaptive(minimum:100))]){
                 ForEach(model.albums.filter{query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)}.sorted{a,b in
                     let x=model.albumPreferences[a.id],y=model.albumPreferences[b.id]
                     if (x?.pinned ?? false) != (y?.pinned ?? false){return x?.pinned ?? false}
@@ -499,7 +499,7 @@ struct SortedReview:View{
     var body:some View {
         VStack {
             HStack{IconButton(mark:.back,label:L("back")){model.reviewSorted=nil};Text(L("sorted"));Spacer();Button(L("reset_sorting")){reset=Set(catalog.assets.map(\.id))}}
-            ScrollView{LazyVGrid(columns:[GridItem(.adaptive(minimum:130))]){
+            GutterScrollView{LazyVGrid(columns:[GridItem(.adaptive(minimum:130))]){
                 ForEach(model.rows.filter{row in catalog.assets.contains{$0.id==row.id}&&row.decision != Decision.unsorted.rawValue}){row in
                     VStack{PhotoThumbnail(id:row.id,library:model.photos).frame(height:100).onTapGesture{preview=row};Button(L("reset_item")){reset=[row.id]}}
                 }
@@ -538,7 +538,7 @@ struct TrashView:View{
                 }
                 Button(L("clear_queue")){clear=true}.buttonStyle(.bordered).disabled(model.busy).frame(maxWidth:.infinity,alignment:.trailing)
                 ScrollView(.horizontal,showsIndicators:false){HStack{Button(L("all")){selectedPeriod=nil}.buttonStyle(.bordered);ForEach(groups,id:\.0){name,_ in Button(name){selectedPeriod=name}.buttonStyle(.bordered).tint(selectedPeriod==name ? Color(rgb:model.preferences.accent):.secondary)}}}
-                ScrollView{LazyVStack(alignment:.leading){
+                GutterScrollView{LazyVStack(alignment:.leading){
                     ForEach(groups.filter{selectedPeriod==nil||$0.0==selectedPeriod},id:\.0){name,items in
                         Text(name).font(.headline)
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:100))],spacing:6){
@@ -562,7 +562,7 @@ struct TrashView:View{
 struct Statistics:View{
     @ObservedObject var model:AppModel
     var body:some View{
-        ScrollView{VStack(spacing:22){
+        GutterScrollView{VStack(spacing:22){
             Metric(number:model.lifetime.filter(\.sorted).count.formatted(),label:L("sorted"))
             Metric(number:model.lifetime.filter(\.trashed).count.formatted(),label:L("sent_to_trash"))
             HStack{
@@ -598,7 +598,7 @@ struct PracticeCard:View{
 struct GuideView:View{
     @ObservedObject var model:AppModel
     var body:some View{
-        ScrollView{VStack(spacing:16){
+        GutterScrollView{VStack(spacing:16){
             PracticeCard(model:model)
             Text(L("guide_copy"))
             ForEach(Direction.allCases,id:\.self){direction in
@@ -611,7 +611,7 @@ struct GuideView:View{
 struct AchievementsView:View{
     @ObservedObject var model:AppModel
     var body:some View{
-        ScrollView{
+        GutterScrollView{
             if !model.preferences.achievements || model.unlocked.isEmpty{Text(L("no_achievements")).padding()}
             else{LazyVGrid(columns:[GridItem(.adaptive(minimum:130))]){
                 ForEach(model.unlocked.sorted(),id:\.self){key in
@@ -635,5 +635,14 @@ private struct SwipeFeedback:View{
         }.padding(.horizontal,16).padding(.vertical,10)
             .background(Color(rgb:0x18181B),in:RoundedRectangle(cornerRadius:14))
             .accessibilityElement(children:.ignore).accessibilityLabel(action.label)
+    }
+}
+
+// Reserve a symmetric gutter inside every vertical scroll viewport so the
+// native scroll indicator never crosses a content control or image.
+struct GutterScrollView<Content:View>:View{
+    @ViewBuilder let content:()->Content
+    var body:some View{
+        ScrollView{content().padding(.horizontal,10)}
     }
 }

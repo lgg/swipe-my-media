@@ -19,8 +19,33 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.shadow
+import kotlinx.coroutines.delay
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.text.style.TextDecoration
@@ -60,6 +85,15 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     var search by remember{mutableStateOf("")}
     var target by remember{mutableStateOf<Int?>(null)}
     val listState=rememberLazyListState()
+    val focusManager=LocalFocusManager.current
+    val keyboard=LocalSoftwareKeyboardController.current
+    var searchFocused by remember{mutableStateOf(false)}
+    var searchBounds by remember{mutableStateOf(Rect.Zero)}
+    var parentOrigin by remember{mutableStateOf(Offset.Zero)}
+    var viewport by remember{mutableStateOf(Rect.Zero)}
+    fun dismissSearch(){
+        if(searchFocused){focusManager.clearFocus();keyboard?.hide()}
+    }
     var confirmReset by remember{mutableStateOf(false)}
     var confirmSorting by remember{mutableStateOf(false)}
     var resetTarget by remember{mutableStateOf<PreferenceReset?>(null)}
@@ -67,7 +101,10 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     val settings=mutableListOf<Setting>()
     fun add(id:Int,group:Int,content:@Composable () -> Unit){settings.add(Setting(id,group,content))}
     fun toggle(id:Int,group:Int,value:Boolean,update:(Preferences,Boolean)->Preferences){add(id,group){Toggle(id,value){next->c.settings{update(it,next)}}}}
-    add(R.string.access,R.string.general){Column{OutlinedButton(requestAccess){Text(stringResource(R.string.grant_access))};OutlinedButton({context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+context.packageName)))}){Text(stringResource(R.string.app_permissions))}}}
+    add(R.string.access,R.string.general){Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text(stringResource(R.string.app_permissions),style=MaterialTheme.typography.titleMedium)
+        MediaAccessControls(c,requestAccess)
+    }}
     add(R.string.source,R.string.general){Column{
         Choice(stringResource(R.string.source),p.rememberedSources,p.sourceVolume+":"+p.source,{it.substringAfter(':')}){value->c.settings{it.copy(sourceVolume=value.substringBefore(':'),source=value.substringAfter(':'))}}
         OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))}
@@ -81,7 +118,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         Column{Text(stringResource(R.string.accent));AccentPalette(c)}
     }
     toggle(R.string.bottom_nav,R.string.appearance,p.bottomNavigation){a,b->a.copy(bottomNavigation=b)}
-    add(R.string.navigation,R.string.appearance){NavigationChoices(c)}
+    add(R.string.navigation,R.string.appearance){NavigationChoices(c,listState,viewport)}
     val directions=listOf(Direction.UP to R.string.up,Direction.DOWN to R.string.down,Direction.LEFT to R.string.left,Direction.RIGHT to R.string.right)
     directions.forEach{(direction,id)->add(id,R.string.sorting){Choice(stringResource(id),Action.entries,p.bindings.getValue(direction),{stringResource(it.label())}){action->c.settings{a->a.copy(bindings=a.bindings+(direction to action))}}}}
     add(R.string.sensitivity,R.string.sorting){Choice(stringResource(R.string.sensitivity),Sensitivity.entries,p.sensitivity,{stringResource(when(it){Sensitivity.EASY->R.string.easy;Sensitivity.STANDARD->R.string.standard;Sensitivity.STRICT->R.string.strict})}){c.settings{a->a.copy(sensitivity=it)}}}
@@ -142,9 +179,29 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         Row(verticalAlignment=Alignment.CenterVertically){Text(stringResource(R.string.created_by_prefix)+" ");Text("lgg",modifier=Modifier.clickable(role=Role.Button){context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg")))}.padding(vertical=12.dp),textDecoration=TextDecoration.Underline,color=MaterialTheme.colorScheme.primary)}
         OutlinedButton({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg/swipe-my-media")))}){Text(stringResource(R.string.star))}
     }}
-    Column(Modifier.fillMaxSize().padding(12.dp)){
-        OutlinedTextField(search,{search=it},label={Text(stringResource(R.string.search_settings))},modifier=Modifier.fillMaxWidth(),singleLine=true)
-        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(categories){id->FilterChip(selected=category==id,onClick={category=id;search=""},label={Text(stringResource(id))})}}
+    Column(Modifier.fillMaxSize().padding(12.dp)
+        .onGloballyPositioned{parentOrigin=it.positionInRoot()}
+        .pointerInput(Unit){
+            awaitEachGesture{
+                val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                // Observe rather than consume: other controls and drag handles retain their gestures.
+                if(searchFocused && !searchBounds.contains(parentOrigin+down.position)){
+                    focusManager.clearFocus();keyboard?.hide()
+                }
+            }
+        }){
+        OutlinedTextField(search,{search=it},placeholder={Text(stringResource(R.string.search_settings))},
+            modifier=Modifier.fillMaxWidth().onGloballyPositioned{searchBounds=it.boundsInRoot()}.onFocusChanged{searchFocused=it.isFocused},
+            singleLine=true,shape=RoundedCornerShape(12.dp),
+            colors=OutlinedTextFieldDefaults.colors(
+                focusedContainerColor=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=0.38f),
+                unfocusedContainerColor=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=0.38f)),
+            leadingIcon={AppIcon(Mark.SEARCH,stringResource(R.string.search_settings),color=MaterialTheme.colorScheme.onSurfaceVariant)},
+            trailingIcon={if(search.isNotEmpty())IconButton({search=""}){AppIcon(Mark.CLOSE,stringResource(R.string.clear_search))}},
+            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+            keyboardActions=KeyboardActions(onSearch={dismissSearch()}))
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(categories){id->FilterChip(selected=category==id,onClick={dismissSearch();category=id;search=""},label={Text(stringResource(id))})}}
         val visible=settings.filter{it.group==category}
         fun matches(row:Setting):Boolean{
             val entry=context.resources.getResourceEntryName(row.id)
@@ -155,9 +212,9 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
             return normal(search.trim()).split(Regex("\\s+")).all{haystack.contains(it)}
         }
         LaunchedEffect(target,category){val index=visible.indexOfFirst{it.id==target};if(index>=0){listState.animateScrollToItem(index);kotlinx.coroutines.delay(1800);target=null}}
-        LazyColumn(state=listState,verticalArrangement=Arrangement.spacedBy(8.dp)){
+        LazyColumn(state=listState,modifier=Modifier.fillMaxSize().onGloballyPositioned{viewport=it.boundsInRoot()},verticalArrangement=Arrangement.spacedBy(8.dp)){
             if(search.isNotBlank())items(settings.filter(::matches),key={it.id}){row->
-                TextButton({category=row.group;target=row.id;search=""}){Column{Text(context.getString(row.id));Text(context.getString(row.group),style=MaterialTheme.typography.bodySmall)}}
+                TextButton({dismissSearch();category=row.group;target=row.id;search=""}){Column{Text(context.getString(row.id));Text(context.getString(row.group),style=MaterialTheme.typography.bodySmall)}}
             }else items(visible,key={it.id}){row->
                 Box(Modifier.fillMaxWidth().background(if(target==row.id)MaterialTheme.colorScheme.primary.copy(alpha=0.15f)else Color.Transparent)){row.item()}
             }
@@ -196,7 +253,8 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
             val descriptions=listOf(R.string.wizard_appearance_description,R.string.wizard_access_description,R.string.wizard_swipes_description,R.string.wizard_catalogs_description,R.string.wizard_albums_description,R.string.wizard_playback_description,R.string.wizard_achievements_description,R.string.wizard_notifications_description)
             LinearProgressIndicator(progress={(step+1)/labels.size.toFloat()},modifier=Modifier.fillMaxWidth().padding(vertical=10.dp))
             val scroll=key(step){rememberScrollState()}
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            var viewport by remember{mutableStateOf(Rect.Zero)}
+            Column(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned{viewport=it.boundsInRoot()}.verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(stringResource(labels[step]),style=MaterialTheme.typography.titleLarge,modifier=Modifier.semantics{heading()})
                 Text(stringResource(descriptions[step]),style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(bottom=8.dp))
                 when(step){
@@ -206,9 +264,9 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                         Text(stringResource(R.string.accent));AccentPalette(c)
                         FormatChoice(c,true);FormatChoice(c,false)
                         Toggle(R.string.bottom_nav,p.bottomNavigation){c.settings{a->a.copy(bottomNavigation=it)}}
-                        NavigationChoices(c)
+                        NavigationChoices(c,scroll,viewport)
                     }
-                    1->{Button(requestAccess){Text(stringResource(R.string.grant_access))};Text(stringResource(R.string.wizard_source,p.source));OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))};Toggle(R.string.recursive,p.recursive){c.settings{a->a.copy(recursive=it)}}}
+                    1->{MediaAccessControls(c,requestAccess);Text(stringResource(R.string.wizard_source,p.source));OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))};Toggle(R.string.recursive,p.recursive){c.settings{a->a.copy(recursive=it)}}}
                     2->{Direction.entries.forEach{direction->Choice(stringResource(when(direction){Direction.UP->R.string.up;Direction.DOWN->R.string.down;Direction.LEFT->R.string.left;Direction.RIGHT->R.string.right}),Action.entries,p.bindings.getValue(direction),{stringResource(it.label())}){action->c.settings{a->a.copy(bindings=a.bindings+(direction to action))}}};Choice(stringResource(R.string.sensitivity),Sensitivity.entries,p.sensitivity,{stringResource(when(it){Sensitivity.EASY->R.string.easy;Sensitivity.STANDARD->R.string.standard;Sensitivity.STRICT->R.string.strict})}){v->c.settings{it.copy(sensitivity=v)}}
                         Toggle(R.string.swipe_action_labels,p.swipeActionLabels){c.settings{a->a.copy(swipeActionLabels=it)}}
                         Toggle(R.string.action_buttons,p.actionButtons){c.settings{a->a.copy(actionButtons=it)}}
@@ -243,6 +301,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                     7->{Toggle(R.string.notification_enabled,p.notificationEnabled){enabled->c.settings{a->a.copy(notificationEnabled=enabled)};if(enabled&&android.os.Build.VERSION.SDK_INT>=33)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)};NumberField(R.string.notification_threshold,p.notificationThreshold,min=0){v->c.settings{it.copy(notificationThreshold=v)}};NumberField(R.string.frequency,p.notificationFrequencyDays,max=365){v->c.settings{it.copy(notificationFrequencyDays=v)}};ReminderTime(c);Text(stringResource(R.string.approximate),style=MaterialTheme.typography.bodySmall)}
                 }
             }
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 TextButton({if(step>0)step-- else customize=false}){Text(stringResource(R.string.back))}
                 TextButton({if(step==7)finish()else step++}){Text(stringResource(R.string.skip))}
@@ -283,11 +342,54 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     }){Text(stringResource(R.string.preferred_time)+" · "+format.format(time.time))}
 }
 
-@Composable private fun NavigationChoices(c:AppController){
+@Composable private fun MediaAccessControls(c:AppController,requestAccess:()->Unit){
+    val context=LocalContext.current
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        if(c.mediaAccessState==MediaAccessState.FULL){
+            Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                AppIcon(Mark.CHECK_CIRCLE,stringResource(R.string.access_full),color=if(MaterialTheme.colorScheme.background==Color.Black)Color(0xff26b96a) else readableAccent(Color(0xff26b96a)))
+                Text(stringResource(R.string.access_full),style=MaterialTheme.typography.bodyLarge)
+            }
+        }else{
+            Text(stringResource(if(c.mediaAccessState==MediaAccessState.LIMITED)R.string.access_limited else R.string.access_denied),
+                color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(requestAccess,Modifier.fillMaxWidth().heightIn(min=48.dp)){Text(stringResource(R.string.grant_access))}
+        }
+        OutlinedButton({context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+context.packageName)))},
+            Modifier.fillMaxWidth().heightIn(min=48.dp)){Text(stringResource(R.string.open_app_permissions))}
+    }
+}
+
+@Composable private fun NavigationChoices(c:AppController,scroll:ScrollableState,viewport:Rect){
     val sections=c.prefs.sections
+    val view=LocalView.current
+    val density=LocalDensity.current
+    val rowHeight=(52*maxOf(1f,density.fontScale)).dp
+    val stride=with(density){(rowHeight+6.dp).toPx()}
+    val rowHeightPx=with(density){rowHeight.toPx()}
+    val edge=with(density){48.dp.toPx()}
+    val viewportState by rememberUpdatedState(viewport)
     val up=stringResource(R.string.move_up);val down=stringResource(R.string.move_down)
     val reorder=stringResource(R.string.reorder)
+    var original by remember{mutableStateOf<List<Section>>(emptyList())}
+    var draft by remember{mutableStateOf<List<Section>>(emptyList())}
+    var dragged by remember{mutableStateOf<Section?>(null)}
+    var settling by remember{mutableStateOf(false)}
+    var commit by remember{mutableStateOf(false)}
+    var fingerY by remember{mutableFloatStateOf(0f)}
+    var grabY by remember{mutableFloatStateOf(0f)}
+    var listTop by remember{mutableFloatStateOf(0f)}
+    var settleOffset by remember{mutableFloatStateOf(0f)}
+    var generation by remember{mutableIntStateOf(0)}
+    val source=original.ifEmpty{sections}
+    val destination=draft.ifEmpty{source}
+    fun tick(){
+        if(c.prefs.haptics && android.provider.Settings.System.getInt(view.context.contentResolver,android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED,1)!=0){
+            view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
     fun move(section:Section,offset:Int):Boolean{
+        if(dragged!=null || settling)return false
         val current=c.prefs.sections
         val index=current.indexOf(section)
         val target=current.getOrNull(index+offset)
@@ -295,33 +397,107 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         c.settings{it.moveSection(section,target)}
         return true
     }
-    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
-        Text(stringResource(R.string.navigation_enabled),style=MaterialTheme.typography.titleSmall)
-        sections.forEach{section->key(section){
-            var height by remember{mutableIntStateOf(1)}
-            var distance by remember{mutableFloatStateOf(0f)}
-            val index=sections.indexOf(section)
-            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).onSizeChanged{height=it.height.coerceAtLeast(1)}
-                .semantics{customActions=buildList{
-                    if(index>0)add(CustomAccessibilityAction(up){move(section,-1)})
-                    if(index<sections.lastIndex)add(CustomAccessibilityAction(down){move(section,1)})
-                }},verticalAlignment=Alignment.CenterVertically){
-                Box(Modifier.size(48.dp).pointerInput(section){
-                    detectVerticalDragGestures(onDragStart={distance=0f},onDragEnd={distance=0f},onDragCancel={distance=0f}){change,amount->
-                        change.consume();distance+=amount
-                        while(distance>=height){if(!move(section,1)){distance=0f;break};distance-=height}
-                        while(distance<=-height){if(!move(section,-1)){distance=0f;break};distance+=height}
-                    }
-                },contentAlignment=Alignment.Center){AppIcon(Mark.REORDER,reorder)}
-                Checkbox(true,{enabled->c.settings{it.setSection(section,enabled)}},enabled=section!=Section.HOME)
-                Text(stringResource(section.label()),Modifier.weight(1f))
+    fun updateTarget(){
+        val section=dragged?:return
+        if(settling)return
+        val from=draft.indexOf(section)
+        if(from<0 || draft.isEmpty())return
+        val target=NavigationOrder.slot(fingerY-listTop-grabY,stride,draft.size)
+        if(from!=target){
+            draft=NavigationOrder.moving(draft,section,target)
+            tick()
+        }
+    }
+    fun finish(save:Boolean){
+        val section=dragged?:return
+        if(settling)return
+        settleOffset=fingerY-listTop-grabY-original.indexOf(section)*stride
+        commit=save
+        if(!save)draft=original
+        settling=true
+    }
+    LaunchedEffect(settling){
+        if(!settling)return@LaunchedEffect
+        val section=dragged?:return@LaunchedEffect
+        val end=(draft.indexOf(section)-original.indexOf(section))*stride
+        animate(initialValue=settleOffset,targetValue=end,animationSpec=tween(200)){value,_->settleOffset=value}
+        if(commit && draft.toSet()==c.prefs.sections.toSet() && draft!=c.prefs.sections){
+            val order=draft
+            c.settings{it.copy(sections=order)}
+        }
+        original=emptyList();draft=emptyList();dragged=null;settling=false;generation++
+    }
+    LaunchedEffect(dragged,settling){
+        if(dragged==null || settling)return@LaunchedEffect
+        while(dragged!=null && !settling){
+            val bounds=viewportState
+            val speed=when{
+                bounds.height<=0f->0f
+                fingerY<bounds.top+edge->-minOf(edge/4f,(bounds.top+edge-fingerY)/4f)
+                fingerY>bounds.bottom-edge->minOf(edge/4f,(fingerY-bounds.bottom+edge)/4f)
+                else->0f
             }
-        }}
+            if(speed!=0f)scroll.scrollBy(speed)
+            delay(16)
+        }
+    }
+    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Text(stringResource(R.string.navigation_enabled),style=MaterialTheme.typography.titleSmall)
+        key(generation){
+            Column(Modifier.onGloballyPositioned{
+                listTop=it.positionInRoot().y
+                if(dragged!=null&&!settling)updateTarget()
+            },verticalArrangement=Arrangement.spacedBy(6.dp)){
+                source.forEach{section->key(section){
+                    val index=source.indexOf(section)
+                    val active=dragged==section
+                    val offset=(destination.indexOf(section)-index)*stride
+                    val animated by animateFloatAsState(offset,animationSpec=tween(180),label="navigation slot")
+                    val liftColor=if(active)MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
+                    Row(Modifier.fillMaxWidth().height(rowHeight)
+                        .zIndex(if(active)2f else 0f)
+                        .graphicsLayer{
+                            translationY=if(active){if(settling)settleOffset else fingerY-listTop-grabY-index*stride}else animated
+                        }
+                        .shadow(if(active)5.dp else 0.dp,RoundedCornerShape(10.dp))
+                        .background(liftColor,RoundedCornerShape(10.dp))
+                        .padding(horizontal=6.dp)
+                        .semantics{customActions=buildList{
+                            if(index>0)add(CustomAccessibilityAction(up){move(section,-1)})
+                            if(index<source.lastIndex)add(CustomAccessibilityAction(down){move(section,1)})
+                        }},verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.width(48.dp).fillMaxHeight().pointerInput(section,sections,stride){
+                            detectVerticalDragGestures(
+                                onDragStart={start->
+                                    if(!settling&&dragged==null){
+                                        original=c.prefs.sections;draft=original
+                                        val from=original.indexOf(section)
+                                        if(from>=0){
+                                            grabY=start.y.coerceIn(0f,rowHeightPx)
+                                            fingerY=listTop+from*stride+grabY
+                                            dragged=section;tick()
+                                        }
+                                    }
+                                },
+                                onDragEnd={if(dragged==section)finish(true)},
+                                onDragCancel={if(dragged==section)finish(false)}
+                            ){change,amount->
+                                if(dragged==section&&!settling){
+                                    change.consume();fingerY+=amount;updateTarget()
+                                }
+                            }
+                        },contentAlignment=Alignment.Center){AppIcon(Mark.REORDER,reorder)}
+                        Checkbox(true,{enabled->if(dragged==null&&!settling)c.settings{it.setSection(section,enabled)}},enabled=section!=Section.HOME)
+                        Text(stringResource(section.label()),Modifier.weight(1f))
+                    }
+                }}
+            }
+        }
         val disabled=Section.entries.filter{it !in sections}
         if(disabled.isNotEmpty()){
             Text(stringResource(R.string.navigation_disabled),style=MaterialTheme.typography.titleSmall,modifier=Modifier.padding(top=8.dp))
             disabled.forEach{section->Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                Checkbox(false,{enabled->c.settings{it.setSection(section,enabled)}})
+                Checkbox(false,{enabled->if(dragged==null&&!settling)c.settings{it.setSection(section,enabled)}})
                 Text(stringResource(section.label()),Modifier.weight(1f))
             }}
         }

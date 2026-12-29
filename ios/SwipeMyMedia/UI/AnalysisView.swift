@@ -37,7 +37,7 @@ struct AnalysisView:View {
                     else{
                         Text(String(format:L("duplicate_summary"),exact.count,byteText(exact.compactMap(\.extraBytes).reduce(0,+))))
                         Button(L("select_extra")){selected=Set(exact.flatMap{group in group.items.filter{$0.id != group.suggested.id}.map(\.id)})}
-                        ScrollView{LazyVStack(alignment:.leading,spacing:12){
+                        GutterScrollView{LazyVStack(alignment:.leading,spacing:12){
                             ForEach(exact){group in
                                 VStack(alignment:.leading){
                                     Text(String(format:L("duplicate_summary"),group.items.count,byteText(group.extraBytes)))
@@ -76,7 +76,7 @@ struct AnalysisView:View {
                         }
                     }else{
                         Text(L("review"))
-                        ScrollView{ForEach(group){item in
+                        GutterScrollView{ForEach(group){item in
                             let status=duel.selected.contains(item.id) ? "trash":duel.step.untouched.contains(item.id) ? "unsorted":"keep"
                             itemRow(item,status:status,checked:duel.selected.contains(item.id)){
                                 var next=duel

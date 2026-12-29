@@ -45,7 +45,9 @@ class AppController(application: Application,private val savedState:SavedStateHa
     var adequateAccess by mutableStateOf(false); private set
     private var hasAccess by mutableStateOf(false)
     private var accessGeneration=0L
-    fun setAccess(available:Boolean,full:Boolean):Boolean{
+    var mediaAccessState by mutableStateOf(MediaAccessState.NONE); private set
+    fun setAccess(available:Boolean,full:Boolean,fullLibrary:Boolean=full):Boolean{
+        mediaAccessState=MediaAccessState.from(available,fullLibrary)
         if(hasAccess==available && adequateAccess==full)return false
         hasAccess=available;adequateAccess=full;accessGeneration++
         scanComplete=false

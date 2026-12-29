@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3
+
+- Polish media permission controls on both platforms: show a clear success state for full access, distinguish limited access, and update after system Settings.
+- Refine Settings search with an inline clear icon, deliberate spacing and keyboard dismissal outside the field.
+- Keep iOS vertical scroll indicators clear of content and wizard actions; preserve Android scroll and navigation behavior.
+- Replace abrupt navigation reordering with a lifted, finger-following row, animated insertion, edge scrolling and preference-aware haptic feedback on iOS and Android.
+- Verify the existing default navigation order and preserve customized orders on update.
+
 ## 1.0.2
 
 - Restore explicit iOS setting labels and buttons; align first-run preferences, date/time choices, reminder time and navigation drag sorting on both platforms.

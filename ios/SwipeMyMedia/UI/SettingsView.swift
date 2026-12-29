@@ -1,7 +1,7 @@
 import SwiftUI
 import UserNotifications
 import UIKit
-import UniformTypeIdentifiers
+import Photos
 
 private struct SettingItem:Identifiable{
     let id:String
@@ -13,6 +13,7 @@ struct SettingsView:View {
     let wizard:()->Void
     @State var category="general"
     @State var query=""
+    @FocusState private var searchFocused:Bool
     @State var target:String?
     @State var reset=false
     @State var resetSorting=false
@@ -40,7 +41,6 @@ struct SettingsView:View {
         rows.append(item("access","general"){VStack(alignment:.leading,spacing:10){
             Text(L("app_permissions")).font(.headline)
             MediaAccessButton(model:model)
-            Button(L("open_app_permissions")){if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}}.buttonStyle(.bordered)
         }})
         rows.append(formatChoice("date_format",\.dateFormat,["automatic","yyyy-MM-dd","dd.MM.yyyy","MM/dd/yyyy","dd/MM/yyyy","yyyy/MM/dd"]))
         rows.append(formatChoice("time_format",\.timeFormat,["automatic","12","24"]))
@@ -94,15 +94,31 @@ struct SettingsView:View {
         return normalize(query).split(whereSeparator:{ $0.isWhitespace }).allSatisfy{haystack.contains($0)}
     }
     var body:some View {
-        VStack(spacing:8){
-            TextField(L("search_settings"),text:$query).textFieldStyle(.roundedBorder)
-            ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(categories,id:\.self){group in Button(L(group)){category=group;query="";target=nil}.buttonStyle(.bordered).tint(category==group ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)}}}
+        VStack(spacing:12){
+            HStack(spacing:8){
+                AppIcon(mark:.search,label:L("search_settings"),color:.secondary).accessibilityHidden(true)
+                TextField(L("search_settings"),text:$query)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .onSubmit{searchFocused=false}
+                if !query.isEmpty {
+                    Button{query=""}label:{
+                        AppIcon(mark:.close,label:L("clear_search"),color:.secondary).frame(width:44,height:44)
+                    }.buttonStyle(.plain).accessibilityLabel(L("clear_search"))
+                }
+            }
+            .padding(.leading,12).padding(.trailing,query.isEmpty ? 12:2)
+            .frame(minHeight:48)
+            .background(colors == .dark ? Color(rgb:0x171717):Color(rgb:0xF0F0F0),in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(searchFocused ? Color.interactiveAccent(model.preferences.accent,scheme:colors):Color.secondary.opacity(0.35),lineWidth:1))
+            ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(categories,id:\.self){group in Button(L(group)){searchFocused=false;category=group;query="";target=nil}.buttonStyle(.bordered).tint(category==group ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)}}}
             ScrollViewReader{proxy in
-                ScrollView{
+                GutterScrollView{
                     LazyVStack(alignment:.leading,spacing:16){
                         if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
                             ForEach(all.filter(matches)){row in
-                                Button{category=row.group;query="";target=row.id}label:{VStack(alignment:.leading){Text(Direction.allCases.contains(where:{$0.rawValue==row.id}) ? L("swipe_"+row.id):L(row.id));Text(L(row.group)).font(.caption).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
+                                Button{searchFocused=false;category=row.group;query="";target=row.id}label:{VStack(alignment:.leading){Text(Direction.allCases.contains(where:{$0.rawValue==row.id}) ? L("swipe_"+row.id):L(row.id));Text(L(row.group)).font(.caption).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
                             }
                         }else{
                             ForEach(all.filter{$0.group==category}){row in
@@ -110,7 +126,10 @@ struct SettingsView:View {
                             }
                         }
                     }.padding(.vertical,8)
-                }.task(id:target){if let id=target{await Task.yield();withAnimation{proxy.scrollTo(id,anchor:.center)};try? await Task.sleep(nanoseconds:1_800_000_000);if !Task.isCancelled&&target==id{target=nil}}}
+                }.scrollDismissesKeyboard(.interactively)
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded{searchFocused=false})
+                .task(id:target){if let id=target{await Task.yield();withAnimation{proxy.scrollTo(id,anchor:.center)};try? await Task.sleep(nanoseconds:1_800_000_000);if !Task.isCancelled&&target==id{target=nil}}}
             }
         }.padding(12)
         .alert(L("reset_gestures"),isPresented:$resetSwipes){Button(L("reset"),role:.destructive){model.update{$0.reset(.swipes)}};Button(L("cancel"),role:.cancel){}}message:{Text(L("reset_gestures_prompt"))}
@@ -176,7 +195,7 @@ struct SetupView:View{
         VStack(spacing:16){
             if !customize{
                 GeometryReader{geo in
-                    ScrollView{
+                    GutterScrollView{
                         VStack(spacing:12){
                             Image("Brand").resizable().frame(width:100,height:100)
                             Text(L("app_name")).font(.largeTitle.bold()).multilineTextAlignment(.center)
@@ -194,7 +213,7 @@ struct SetupView:View{
                 let labels=["appearance","access","wizard_swipes","wizard_catalogs","album_favorites","playback","achievements","notifications"]
                 let descriptions=["wizard_appearance_description","wizard_access_description","wizard_swipes_description","wizard_catalogs_description","wizard_albums_description","wizard_playback_description","wizard_achievements_description","wizard_notifications_description"]
                 ProgressView(value:Double(step+1)/Double(labels.count))
-                ScrollView{VStack(alignment:.leading,spacing:14){
+                GutterScrollView{VStack(alignment:.leading,spacing:14){
                     Text(L(labels[step])).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Text(L(descriptions[step])).font(.subheadline)
                     switch step{
@@ -314,63 +333,194 @@ private struct SwipeChoice:View{
 }
 private struct MediaAccessButton:View{
     @ObservedObject var model:AppModel
+    @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colors
+    private func openSettings(){
+        if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}
+    }
     var body:some View{
-        VStack(alignment:.leading,spacing:6){
-            Button(L("grant_access")){model.requestAccess()}.buttonStyle(.borderedProminent).controlSize(.large)
-            if model.fullAccess{Text(L("access_full")).font(.caption).foregroundStyle(.secondary)}
-            else if model.access{Text(L("limited")).font(.caption).foregroundStyle(.secondary)}
+        VStack(alignment:.leading,spacing:10){
+            switch model.mediaAuthorization{
+            case .authorized:
+                HStack(spacing:8){
+                    Image(systemName:"checkmark.circle.fill")
+                        .foregroundStyle(Color.interactiveAccent(0x26B96A,scheme:colors))
+                        .font(.title3).accessibilityHidden(true)
+                    Text(L("access_full")).font(.body.weight(.medium))
+                }.frame(minHeight:44)
+            default:
+                if model.mediaAuthorization == .limited{
+                    Text(L("access_limited")).foregroundStyle(.secondary)
+                }else if model.mediaAuthorization == .denied || model.mediaAuthorization == .restricted{
+                    Text(L(model.mediaAuthorization == .restricted ? "access_restricted":"access_denied")).foregroundStyle(.secondary)
+                }
+                Button{
+                    if model.mediaAuthorization == .notDetermined{model.requestAccess()}else{openSettings()}
+                }label:{
+                    Text(L("grant_access")).frame(maxWidth:.infinity,minHeight:44)
+                }.buttonStyle(.borderedProminent).controlSize(.regular)
+                .disabled(model.mediaAuthorization == .restricted)
+            }
+            Button(action:openSettings){
+                Text(L("open_app_permissions")).frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(.bordered).controlSize(.regular)
         }
     }
 }
-private struct NavigationChoices:View{
-    @ObservedObject var model:AppModel
-    @State private var dragged:Section?
-    private let type=UTType(exportedAs:"io.github.lgg.swipemymedia.navigation-section")
-    private func move(_ source:Section,_ target:Section){
-        model.update{$0.moveSection(source,to:target)}
-    }
-    private func row(_ section:Section,enabled:Bool)->some View{
-        Toggle(section.label,isOn:Binding(get:{model.preferences.sections.contains(section)},set:{value in model.update{$0.setSection(section,enabled:value)}})).disabled(section == .home)
-    }
-    private func activeRow(_ section:Section)->some View{
-        HStack(spacing:8){
-            AppIcon(mark:.reorder,label:L("reorder")).frame(width:44,height:44)
-                .contentShape(Rectangle()).onDrag{
-                    dragged=section
-                    let provider=NSItemProvider()
-                    provider.registerDataRepresentation(forTypeIdentifier:type.identifier,visibility:.ownProcess){completion in
-                        completion(Data(section.rawValue.utf8),nil);return nil
-                    }
-                    return provider
-                }
-                .accessibilityHidden(true)
-            row(section,enabled:true)
-        }.contentShape(Rectangle())
-        .onDrop(of:[type],delegate:NavigationDrop(target:section,dragged:$dragged,move:move))
-        .accessibilityAction(named:Text(L("move_up"))){
-            if let index=model.preferences.sections.firstIndex(of:section),index>0{move(section,model.preferences.sections[index-1])}
-        }
-        .accessibilityAction(named:Text(L("move_down"))){
-            if let index=model.preferences.sections.firstIndex(of:section),index+1<model.preferences.sections.count{move(section,model.preferences.sections[index+1])}
-        }
-    }
-    var body:some View{
-        VStack(alignment:.leading,spacing:8){
-            Text(L("navigation_enabled")).font(.headline)
-            ForEach(model.preferences.sections,id:\.self){section in activeRow(section)}
-            let disabled=Section.allCases.filter{!model.preferences.sections.contains($0)}
-            if !disabled.isEmpty{
-                Text(L("navigation_disabled")).font(.headline).padding(.top,8)
-                ForEach(disabled,id:\.self){section in row(section,enabled:false)}
+
+// Read the enclosing native scroll viewport without replacing SwiftUI's scroll
+// or its accessibility/indicator behavior. Only used for edge scrolling on drag.
+private final class ScrollReference:ObservableObject{
+    weak var view:UIScrollView?
+}
+private struct ScrollProbe:UIViewRepresentable{
+    let reference:ScrollReference
+    func makeUIView(context:Context)->UIView{let v=UIView();v.isUserInteractionEnabled=false;return v}
+    func updateUIView(_ uiView:UIView,context:Context){
+        DispatchQueue.main.async{
+            var node=uiView.superview
+            while let current=node{
+                if let scroll=current as? UIScrollView{reference.view=scroll;return}
+                node=current.superview
             }
         }
     }
 }
-private struct NavigationDrop:DropDelegate{
-    let target:Section
-    @Binding var dragged:Section?
-    let move:(Section,Section)->Void
-    func dropEntered(info:DropInfo){if let dragged,dragged != target{move(dragged,target)}}
-    func dropUpdated(info:DropInfo)->DropProposal?{DropProposal(operation:.move)}
-    func performDrop(info:DropInfo)->Bool{let valid=dragged != nil;dragged=nil;return valid}
+private struct NavigationFrameKey:PreferenceKey{
+    static var defaultValue:CGRect = .zero
+    static func reduce(value:inout CGRect,nextValue:()->CGRect){value=nextValue()}
+}
+private struct NavigationChoices:View{
+    @ObservedObject var model:AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colors
+    @ScaledMetric(relativeTo:.body) private var rowHeight:CGFloat=52
+    @StateObject private var scroll=ScrollReference()
+    @State private var listFrame:CGRect = .zero
+    @State private var original:[Section]=[]
+    @State private var draft:[Section]=[]
+    @State private var dragged:Section?
+    @State private var settling=false
+    @State private var fingerY:CGFloat=0
+    @State private var grabY:CGFloat=0
+    @State private var feedback=UISelectionFeedbackGenerator()
+    @GestureState private var gestureActive=false
+    private let spacing:CGFloat=6
+    private var stride:CGFloat{rowHeight+spacing}
+    private var source:[Section]{original.isEmpty ? model.preferences.sections:original}
+    private var destination:[Section]{draft.isEmpty ? source:draft}
+    private var motion:Animation?{reduceMotion ? nil:.interactiveSpring(response:0.23,dampingFraction:0.86)}
+    private func tick(){
+        guard model.preferences.haptics else{return}
+        feedback.selectionChanged();feedback.prepare()
+    }
+    private func move(_ section:Section,_ offset:Int){
+        guard dragged==nil,!settling else{return}
+        let current=model.preferences.sections
+        guard let index=current.firstIndex(of:section),current.indices.contains(index+offset)else{return}
+        model.update{$0.moveSection(section,to:current[index+offset])}
+    }
+    private func row(_ section:Section)->some View{
+        Toggle(section.label,isOn:Binding(get:{model.preferences.sections.contains(section)},set:{enabled in model.update{$0.setSection(section,enabled:enabled)}}))
+            .disabled(section == .home).allowsHitTesting(dragged == nil && !settling)
+    }
+    private func targetOffset(_ section:Section)->CGFloat{
+        guard let from=source.firstIndex(of:section),let to=destination.firstIndex(of:section)else{return 0}
+        return CGFloat(to-from)*stride
+    }
+    private func draggedOffset(_ section:Section)->CGFloat{
+        guard let from=source.firstIndex(of:section)else{return 0}
+        return fingerY-listFrame.minY-grabY-CGFloat(from)*stride
+    }
+    private func updateTarget(){
+        guard let section=dragged,let from=draft.firstIndex(of:section),!draft.isEmpty else{return}
+        let target=NavigationOrder.slot(offset:Double(fingerY-listFrame.minY-grabY),stride:Double(stride),count:draft.count)
+        guard from != target else{return}
+        withAnimation(motion){draft=NavigationOrder.moving(draft,section,to:target)}
+        tick()
+    }
+    private func finish(commit:Bool){
+        guard dragged != nil else{return}
+        let order=commit ? draft:original
+        withAnimation(motion){draft=order;dragged=nil;settling=true}
+        Task{@MainActor in
+            try? await Task.sleep(nanoseconds:reduceMotion ? 0:270_000_000)
+            guard settling else{return}
+            var transaction=Transaction(animation:nil);transaction.disablesAnimations=true
+            withTransaction(transaction){
+                if commit,Set(order)==Set(model.preferences.sections),order != model.preferences.sections{
+                    model.update{$0.sections=order}
+                }
+                original=[];draft=[];settling=false
+            }
+        }
+    }
+    private func dragGesture(_ section:Section)->some Gesture{
+        DragGesture(minimumDistance:0,coordinateSpace:.global)
+            .updating($gestureActive){_,state,_ in state=true}
+            .onChanged{value in
+                guard !settling else{return}
+                if dragged==nil{
+                    original=model.preferences.sections;draft=original
+                    guard let index=original.firstIndex(of:section)else{return}
+                    grabY=value.startLocation.y-listFrame.minY-CGFloat(index)*stride
+                    fingerY=value.location.y;dragged=section
+                    if model.preferences.haptics{feedback.prepare();tick()}
+                }
+                guard dragged==section else{return}
+                fingerY=value.location.y;updateTarget()
+            }.onEnded{_ in if dragged==section{finish(commit:true)}}
+    }
+    private func activeRow(_ section:Section)->some View{
+        let active=dragged==section
+        return HStack(spacing:8){
+            AppIcon(mark:.reorder,label:L("reorder")).frame(width:44,height:rowHeight)
+                .contentShape(Rectangle()).highPriorityGesture(dragGesture(section))
+                .accessibilityHidden(true)
+            row(section)
+        }
+        .padding(.horizontal,8).frame(height:rowHeight)
+        .background(active ? (colors == .dark ? Color(rgb:0x252525):Color.white):Color.clear,in:RoundedRectangle(cornerRadius:10))
+        .shadow(color:active ? .black.opacity(0.22):.clear,radius:5,y:2)
+        .offset(y:active ? draggedOffset(section):targetOffset(section))
+        .zIndex(active ? 2:0)
+        .accessibilityAction(named:Text(L("move_up"))){move(section,-1)}
+        .accessibilityAction(named:Text(L("move_down"))){move(section,1)}
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:8){
+            Text(L("navigation_enabled")).font(.headline)
+            VStack(spacing:spacing){
+                ForEach(source,id:\.self){section in activeRow(section)}
+            }
+            .background(GeometryReader{geo in Color.clear.preference(key:NavigationFrameKey.self,value:geo.frame(in:.global))})
+            .background(ScrollProbe(reference:scroll))
+            .onPreferenceChange(NavigationFrameKey.self){frame in listFrame=frame;if dragged != nil{updateTarget()}}
+            .onChange(of:gestureActive){active in
+                if !active{DispatchQueue.main.async{if !gestureActive && dragged != nil{finish(commit:false)}}}
+            }
+            .task(id:dragged){
+                guard dragged != nil else{return}
+                while !Task.isCancelled,dragged != nil{
+                    if let view=scroll.view{
+                        let frame=view.convert(view.bounds,to:nil)
+                        let edge:CGFloat=48
+                        let speed:CGFloat=fingerY<frame.minY+edge ? -min(12,(frame.minY+edge-fingerY)/4):fingerY>frame.maxY-edge ? min(12,(fingerY-frame.maxY+edge)/4):0
+                        if speed != 0{
+                            let minY = -view.adjustedContentInset.top
+                            let maxY=max(minY,view.contentSize.height-view.bounds.height+view.adjustedContentInset.bottom)
+                            let next=max(minY,min(maxY,view.contentOffset.y+speed))
+                            if next != view.contentOffset.y{view.setContentOffset(CGPoint(x:view.contentOffset.x,y:next),animated:false)}
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds:16_000_000)
+                }
+            }
+            let disabled=Section.allCases.filter{!model.preferences.sections.contains($0)}
+            if !disabled.isEmpty{
+                Text(L("navigation_disabled")).font(.headline).padding(.top,8)
+                ForEach(disabled,id:\.self){section in row(section)}
+            }
+        }
+    }
 }

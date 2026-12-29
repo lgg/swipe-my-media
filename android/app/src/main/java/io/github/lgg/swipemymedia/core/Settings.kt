@@ -3,6 +3,22 @@ package io.github.lgg.swipemymedia.core
 import android.content.Context
 import org.json.JSONObject
 
+enum class MediaAccessState { NONE, LIMITED, FULL;
+    companion object{
+        fun from(available:Boolean,fullLibrary:Boolean)=if(fullLibrary)FULL else if(available)LIMITED else NONE
+    }
+}
+object NavigationOrder{
+    fun moving(sections:List<Section>,section:Section,index:Int):List<Section>{
+        val from=sections.indexOf(section)
+        if(from<0 || index !in sections.indices || from==index)return sections
+        return sections.toMutableList().apply{removeAt(from);add(index,section)}
+    }
+    fun slot(offset:Float,stride:Float,count:Int):Int{
+        if(stride<=0 || count<=0 || !offset.isFinite() || !stride.isFinite())return 0
+        return kotlin.math.floor((offset/stride+0.5f).coerceIn(0f,(count-1).toFloat())).toInt()
+    }
+}
 enum class PreferenceReset { SWIPES, NAVIGATION }
 enum class Theme { SYSTEM, LIGHT, AMOLED }
 enum class Sensitivity { EASY, STANDARD, STRICT }
@@ -72,8 +88,7 @@ data class Preferences(
     fun moveSection(section:Section,target:Section):Preferences{
         val from=sections.indexOf(section);val to=sections.indexOf(target)
         if(from<0||to<0||from==to)return this
-        val next=sections.toMutableList();next.removeAt(from);next.add(to,section)
-        return copy(sections=next)
+        return copy(sections=NavigationOrder.moving(sections,section,to))
     }
     val eligibility get() = Eligibility(includeVideos, includeScreenshots, includeRecordings)
 }
