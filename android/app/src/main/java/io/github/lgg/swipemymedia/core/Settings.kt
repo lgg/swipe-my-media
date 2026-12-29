@@ -8,7 +8,27 @@ enum class MediaAccessState { NONE, LIMITED, FULL;
         fun from(available:Boolean,fullLibrary:Boolean)=if(fullLibrary)FULL else if(available)LIMITED else NONE
     }
 }
+// A permission for one media type cannot prove deletion of another type.
+data class MediaPermissionSnapshot(val images:Boolean=false,val videos:Boolean=false,val selected:Boolean=false){
+    val available get()=images||videos||selected
+    val fullLibrary get()=images&&videos
+    val state get()=MediaAccessState.from(available,fullLibrary)
+    fun adequate(includeVideos:Boolean)=images&&(!includeVideos||videos)
+    fun canVerifyMissing(kind:Kind?)=when(kind){
+        Kind.PHOTO,Kind.SCREENSHOT->images
+        Kind.VIDEO,Kind.SCREEN_RECORDING->videos
+        null->false
+    }
+}
 object NavigationOrder{
+    fun committed(original:List<Section>,proposed:List<Section>,current:List<Section>,completed:Boolean):List<Section>? =
+        proposed.takeIf{completed&&current==original&&proposed!=original&&proposed.size==original.size&&proposed.toSet()==original.toSet()&&proposed.distinct()==proposed}
+    fun targetSlot(offset:Float,stride:Float,count:Int,current:Int):Int{
+        val candidate=slot(offset,stride,count)
+        if(current !in 0 until count || stride<=0 || !stride.isFinite() || !offset.isFinite())return candidate
+        // Hysteresis prevents repeated ticks around a row midpoint.
+        return if(candidate>current && offset/stride<current+0.58f || candidate<current && offset/stride>current-0.58f)current else candidate
+    }
     fun moving(sections:List<Section>,section:Section,index:Int):List<Section>{
         val from=sections.indexOf(section)
         if(from<0 || index !in sections.indices || from==index)return sections

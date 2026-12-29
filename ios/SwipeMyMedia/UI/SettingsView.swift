@@ -3,6 +3,10 @@ import UserNotifications
 import UIKit
 import Photos
 
+private struct SearchFrameKey:PreferenceKey{
+    static var defaultValue:CGRect = .zero
+    static func reduce(value:inout CGRect,nextValue:()->CGRect){value=nextValue()}
+}
 private struct SettingItem:Identifiable{
     let id:String
     let group:String
@@ -15,6 +19,8 @@ struct SettingsView:View {
     @State var query=""
     @FocusState private var searchFocused:Bool
     @State var target:String?
+    @State private var searchFrame:CGRect = .zero
+    @State private var scrollRequest=UUID()
     @State var reset=false
     @State var resetSorting=false
     @State var resetSwipes=false
@@ -88,22 +94,28 @@ struct SettingsView:View {
         }.frame(maxWidth:.infinity).padding(.vertical,12)})
         return rows
     }
+    private func title(_ row:SettingItem)->String{
+        if row.id=="access"{return L("app_permissions")}
+        return Direction.allCases.contains(where:{$0.rawValue==row.id}) ? L("swipe_"+row.id):L(row.id)
+    }
+    private func changeQuery(_ value:String){query=value;target=nil;scrollRequest=UUID()}
     private func matches(_ row:SettingItem)->Bool{
         func normalize(_ value:String)->String{value.folding(options:[.diacriticInsensitive,.caseInsensitive],locale:.current)}
-        let haystack=normalize(L(row.id)+" "+L(row.group)+" "+L("keywords_"+row.id)+(Direction.allCases.contains(where:{$0.rawValue==row.id}) ? " "+L("swipe_"+row.id):""))
+        let haystack=normalize(title(row)+" "+L(row.id)+" "+L(row.group)+" "+L("keywords_"+row.id))
         return normalize(query).split(whereSeparator:{ $0.isWhitespace }).allSatisfy{haystack.contains($0)}
     }
     var body:some View {
         VStack(spacing:12){
             HStack(spacing:8){
-                AppIcon(mark:.search,label:L("search_settings"),color:.secondary).accessibilityHidden(true)
-                TextField(L("search_settings"),text:$query)
+                AppIcon(mark:.search,label:L("search_settings"),color:.secondary).accessibilityHidden(true).onTapGesture{searchFocused=true}
+                TextField(L("search_settings"),text:Binding(get:{query},set:changeQuery))
+                    .frame(minHeight:44)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .submitLabel(.search)
                     .onSubmit{searchFocused=false}
                 if !query.isEmpty {
-                    Button{query=""}label:{
+                    Button{changeQuery("")}label:{
                         AppIcon(mark:.close,label:L("clear_search"),color:.secondary).frame(width:44,height:44)
                     }.buttonStyle(.plain).accessibilityLabel(L("clear_search"))
                 }
@@ -112,13 +124,17 @@ struct SettingsView:View {
             .frame(minHeight:48)
             .background(colors == .dark ? Color(rgb:0x171717):Color(rgb:0xF0F0F0),in:RoundedRectangle(cornerRadius:12))
             .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(searchFocused ? Color.interactiveAccent(model.preferences.accent,scheme:colors):Color.secondary.opacity(0.35),lineWidth:1))
-            ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(categories,id:\.self){group in Button(L(group)){searchFocused=false;category=group;query="";target=nil}.buttonStyle(.bordered).tint(category==group ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)}}}
+            .background(GeometryReader{geo in Color.clear.preference(key:SearchFrameKey.self,value:geo.frame(in:.global))})
+            ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(categories,id:\.self){group in Button(L(group)){searchFocused=false;category=group;changeQuery("")}.buttonStyle(.bordered).tint(category==group ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)}}}
             ScrollViewReader{proxy in
                 GutterScrollView{
                     LazyVStack(alignment:.leading,spacing:16){
+                        Color.clear.frame(height:0).id("settings-top")
                         if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
-                            ForEach(all.filter(matches)){row in
-                                Button{searchFocused=false;category=row.group;query="";target=row.id}label:{VStack(alignment:.leading){Text(Direction.allCases.contains(where:{$0.rawValue==row.id}) ? L("swipe_"+row.id):L(row.id));Text(L(row.group)).font(.caption).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
+                            let results=all.filter(matches)
+                            if results.isEmpty{Text(L("no_settings_results")).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(6)}
+                            ForEach(results){row in
+                                Button{searchFocused=false;category=row.group;query="";target=row.id;scrollRequest=UUID()}label:{VStack(alignment:.leading){Text(title(row));Text(L(row.group)).font(.caption).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
                             }
                         }else{
                             ForEach(all.filter{$0.group==category}){row in
@@ -127,11 +143,22 @@ struct SettingsView:View {
                         }
                     }.padding(.vertical,8)
                 }.scrollDismissesKeyboard(.interactively)
-                .contentShape(Rectangle())
-                .simultaneousGesture(TapGesture().onEnded{searchFocused=false})
-                .task(id:target){if let id=target{await Task.yield();withAnimation{proxy.scrollTo(id,anchor:.center)};try? await Task.sleep(nanoseconds:1_800_000_000);if !Task.isCancelled&&target==id{target=nil}}}
+                .task(id:scrollRequest){
+                    await Task.yield()
+                    guard !Task.isCancelled else{return}
+                    if let id=target{
+                        withAnimation{proxy.scrollTo(id,anchor:.center)}
+                        try? await Task.sleep(nanoseconds:1_800_000_000)
+                        if !Task.isCancelled&&target==id{target=nil}
+                    }else{proxy.scrollTo("settings-top",anchor:.top)}
+                }
             }
         }.padding(12)
+        .contentShape(Rectangle())
+        .onPreferenceChange(SearchFrameKey.self){searchFrame=$0}
+        .simultaneousGesture(SpatialTapGesture(coordinateSpace:.global).onEnded{value in
+            if searchFocused && !searchFrame.contains(value.location){searchFocused=false}
+        })
         .alert(L("reset_gestures"),isPresented:$resetSwipes){Button(L("reset"),role:.destructive){model.update{$0.reset(.swipes)}};Button(L("cancel"),role:.cancel){}}message:{Text(L("reset_gestures_prompt"))}
         .alert(L("reset_navigation"),isPresented:$resetNavigation){Button(L("reset"),role:.destructive){model.update{$0.reset(.navigation)}};Button(L("cancel"),role:.cancel){}}message:{Text(L("reset_navigation_prompt"))}
         .alert(L("sorting_reset_prompt"),isPresented:$resetSorting){Button(L("reset"),role:.destructive){model.resetSorting(Set(model.eligible.map(\.id)))};Button(L("cancel"),role:.cancel){}}
@@ -262,7 +289,13 @@ struct SetupView:View{
                         ReminderToggle(model:model);PositiveInteger(label:L("notification_threshold"),value:binding(\.notificationThreshold),minimum:0);PositiveInteger(label:L("frequency"),value:binding(\.notificationFrequencyDays),maximum:365);ReminderTime(model:model);Text(L("approximate")).font(.caption)
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)}.id(step)
-                HStack{Button(L("back")){if step>0{step-=1}else{customize=false}};Spacer();Button(L("skip")){if step==7{finish()}else{step+=1}};Button(L(step==7 ? "finish_setup":"continue_label")){if step==7{finish()}else{step+=1}}.buttonStyle(.borderedProminent)}
+                ViewThatFits(in:.horizontal){
+                    HStack{Button(L("back")){if step>0{step-=1}else{customize=false}};Spacer();Button(L("skip")){if step==7{finish()}else{step+=1}};Button(L(step==7 ? "finish_setup":"continue_label")){if step==7{finish()}else{step+=1}}.buttonStyle(.borderedProminent)}
+                    VStack(spacing:8){
+                        Button(L(step==7 ? "finish_setup":"continue_label")){if step==7{finish()}else{step+=1}}.buttonStyle(.borderedProminent)
+                        HStack{Button(L("back")){if step>0{step-=1}else{customize=false}};Spacer();Button(L("skip")){if step==7{finish()}else{step+=1}}}
+                    }
+                }
             }
         }.padding(24)
     }
@@ -333,11 +366,7 @@ private struct SwipeChoice:View{
 }
 private struct MediaAccessButton:View{
     @ObservedObject var model:AppModel
-    @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colors
-    private func openSettings(){
-        if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}
-    }
     var body:some View{
         VStack(alignment:.leading,spacing:10){
             switch model.mediaAuthorization{
@@ -355,13 +384,13 @@ private struct MediaAccessButton:View{
                     Text(L(model.mediaAuthorization == .restricted ? "access_restricted":"access_denied")).foregroundStyle(.secondary)
                 }
                 Button{
-                    if model.mediaAuthorization == .notDetermined{model.requestAccess()}else{openSettings()}
+                    model.requestAccess()
                 }label:{
                     Text(L("grant_access")).frame(maxWidth:.infinity,minHeight:44)
                 }.buttonStyle(.borderedProminent).controlSize(.regular)
                 .disabled(model.mediaAuthorization == .restricted)
             }
-            Button(action:openSettings){
+            Button(action:model.openAppSettings){
                 Text(L("open_app_permissions")).frame(maxWidth:.infinity,minHeight:44)
             }.buttonStyle(.bordered).controlSize(.regular)
         }
@@ -372,19 +401,31 @@ private struct MediaAccessButton:View{
 // or its accessibility/indicator behavior. Only used for edge scrolling on drag.
 private final class ScrollReference:ObservableObject{
     weak var view:UIScrollView?
+    weak var anchor:UIView?
+}
+private final class ScrollProbeView:UIView{
+    weak var reference:ScrollReference?
+    func resolve(){
+        guard let reference else{return}
+        var node=superview
+        while let current=node{
+            if let scroll=current as? UIScrollView,window != nil{
+                reference.view=scroll;reference.anchor=self;return
+            }
+            node=current.superview
+        }
+        if reference.anchor===self{reference.view=nil;reference.anchor=nil}
+    }
+    override func didMoveToSuperview(){super.didMoveToSuperview();resolve()}
+    override func didMoveToWindow(){super.didMoveToWindow();resolve()}
+    override func layoutSubviews(){super.layoutSubviews();resolve()}
 }
 private struct ScrollProbe:UIViewRepresentable{
     let reference:ScrollReference
-    func makeUIView(context:Context)->UIView{let v=UIView();v.isUserInteractionEnabled=false;return v}
-    func updateUIView(_ uiView:UIView,context:Context){
-        DispatchQueue.main.async{
-            var node=uiView.superview
-            while let current=node{
-                if let scroll=current as? UIScrollView{reference.view=scroll;return}
-                node=current.superview
-            }
-        }
+    func makeUIView(context:Context)->ScrollProbeView{
+        let v=ScrollProbeView();v.isUserInteractionEnabled=false;v.reference=reference;return v
     }
+    func updateUIView(_ uiView:ScrollProbeView,context:Context){uiView.reference=reference;uiView.resolve()}
 }
 private struct NavigationFrameKey:PreferenceKey{
     static var defaultValue:CGRect = .zero
@@ -400,7 +441,8 @@ private struct NavigationChoices:View{
     @State private var original:[Section]=[]
     @State private var draft:[Section]=[]
     @State private var dragged:Section?
-    @State private var settling=false
+    @State private var settlingSection:Section?
+    private var settling:Bool{settlingSection != nil}
     @State private var fingerY:CGFloat=0
     @State private var grabY:CGFloat=0
     @State private var feedback=UISelectionFeedbackGenerator()
@@ -422,7 +464,7 @@ private struct NavigationChoices:View{
     }
     private func row(_ section:Section)->some View{
         Toggle(section.label,isOn:Binding(get:{model.preferences.sections.contains(section)},set:{enabled in model.update{$0.setSection(section,enabled:enabled)}}))
-            .disabled(section == .home).allowsHitTesting(dragged == nil && !settling)
+            .disabled(section == .home || dragged != nil || settling)
     }
     private func targetOffset(_ section:Section)->CGFloat{
         guard let from=source.firstIndex(of:section),let to=destination.firstIndex(of:section)else{return 0}
@@ -430,30 +472,28 @@ private struct NavigationChoices:View{
     }
     private func draggedOffset(_ section:Section)->CGFloat{
         guard let from=source.firstIndex(of:section)else{return 0}
-        return fingerY-listFrame.minY-grabY-CGFloat(from)*stride
+        return max(0,min(CGFloat(max(0,source.count-1))*stride,fingerY-listFrame.minY-grabY))-CGFloat(from)*stride
     }
     private func updateTarget(){
         guard let section=dragged,let from=draft.firstIndex(of:section),!draft.isEmpty else{return}
-        let target=NavigationOrder.slot(offset:Double(fingerY-listFrame.minY-grabY),stride:Double(stride),count:draft.count)
+        let target=NavigationOrder.targetSlot(offset:Double(fingerY-listFrame.minY-grabY),stride:Double(stride),count:draft.count,current:from)
         guard from != target else{return}
         withAnimation(motion){draft=NavigationOrder.moving(draft,section,to:target)}
         tick()
     }
+    private func clearDrag(){
+        var transaction=Transaction(animation:nil);transaction.disablesAnimations=true
+        withTransaction(transaction){original=[];draft=[];dragged=nil;settlingSection=nil}
+    }
     private func finish(commit:Bool){
-        guard dragged != nil else{return}
-        let order=commit ? draft:original
-        withAnimation(motion){draft=order;dragged=nil;settling=true}
-        Task{@MainActor in
-            try? await Task.sleep(nanoseconds:reduceMotion ? 0:270_000_000)
-            guard settling else{return}
-            var transaction=Transaction(animation:nil);transaction.disablesAnimations=true
-            withTransaction(transaction){
-                if commit,Set(order)==Set(model.preferences.sections),order != model.preferences.sections{
-                    model.update{$0.sections=order}
-                }
-                original=[];draft=[];settling=false
-            }
+        guard let section=dragged,!settling else{return}
+        let expected=original
+        if let order=NavigationOrder.committed(original:expected,proposed:draft,current:model.preferences.sections,completed:commit){
+            model.update{if $0.sections==expected{$0.sections=order}}
         }
+        let actual=model.preferences.sections
+        guard Set(actual)==Set(expected) else{clearDrag();return}
+        withAnimation(motion){draft=actual;settlingSection=section;dragged=nil}
     }
     private func dragGesture(_ section:Section)->some Gesture{
         DragGesture(minimumDistance:0,coordinateSpace:.global)
@@ -463,16 +503,16 @@ private struct NavigationChoices:View{
                 if dragged==nil{
                     original=model.preferences.sections;draft=original
                     guard let index=original.firstIndex(of:section)else{return}
-                    grabY=value.startLocation.y-listFrame.minY-CGFloat(index)*stride
+                    grabY=max(0,min(rowHeight,value.startLocation.y-listFrame.minY-CGFloat(index)*stride))
                     fingerY=value.location.y;dragged=section
                     if model.preferences.haptics{feedback.prepare();tick()}
                 }
                 guard dragged==section else{return}
                 fingerY=value.location.y;updateTarget()
-            }.onEnded{_ in if dragged==section{finish(commit:true)}}
+            }.onEnded{value in if dragged==section{fingerY=value.location.y;updateTarget();finish(commit:true)}}
     }
     private func activeRow(_ section:Section)->some View{
-        let active=dragged==section
+        let active=dragged==section || settlingSection==section
         return HStack(spacing:8){
             AppIcon(mark:.reorder,label:L("reorder")).frame(width:44,height:rowHeight)
                 .contentShape(Rectangle()).highPriorityGesture(dragGesture(section))
@@ -482,7 +522,7 @@ private struct NavigationChoices:View{
         .padding(.horizontal,8).frame(height:rowHeight)
         .background(active ? (colors == .dark ? Color(rgb:0x252525):Color.white):Color.clear,in:RoundedRectangle(cornerRadius:10))
         .shadow(color:active ? .black.opacity(0.22):.clear,radius:5,y:2)
-        .offset(y:active ? draggedOffset(section):targetOffset(section))
+        .offset(y:dragged==section ? draggedOffset(section):targetOffset(section))
         .zIndex(active ? 2:0)
         .accessibilityAction(named:Text(L("move_up"))){move(section,-1)}
         .accessibilityAction(named:Text(L("move_down"))){move(section,1)}
@@ -499,13 +539,20 @@ private struct NavigationChoices:View{
             .onChange(of:gestureActive){active in
                 if !active{DispatchQueue.main.async{if !gestureActive && dragged != nil{finish(commit:false)}}}
             }
+            .onDisappear{clearDrag()}
+            .task(id:settlingSection){
+                guard settlingSection != nil else{return}
+                try? await Task.sleep(nanoseconds:reduceMotion ? 0:270_000_000)
+                if !Task.isCancelled{clearDrag()}
+            }
             .task(id:dragged){
                 guard dragged != nil else{return}
                 while !Task.isCancelled,dragged != nil{
-                    if let view=scroll.view{
+                    if let view=scroll.view,let anchor=scroll.anchor{
                         let frame=view.convert(view.bounds,to:nil)
-                        let edge:CGFloat=48
-                        let speed:CGFloat=fingerY<frame.minY+edge ? -min(12,(frame.minY+edge-fingerY)/4):fingerY>frame.maxY-edge ? min(12,(fingerY-frame.maxY+edge)/4):0
+                        let windowY=anchor.convert(anchor.bounds,to:nil).minY+fingerY-listFrame.minY
+                        let edge=min(CGFloat(48),frame.height/3)
+                        let speed:CGFloat=windowY<frame.minY+edge ? -min(12,(frame.minY+edge-windowY)/4):windowY>frame.maxY-edge ? min(12,(windowY-frame.maxY+edge)/4):0
                         if speed != 0{
                             let minY = -view.adjustedContentInset.top
                             let maxY=max(minY,view.contentSize.height-view.bounds.height+view.adjustedContentInset.bottom)

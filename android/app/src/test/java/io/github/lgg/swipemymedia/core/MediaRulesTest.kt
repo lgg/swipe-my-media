@@ -169,6 +169,35 @@ class MediaRulesTest {
         assertEquals(MediaAccessState.LIMITED,MediaAccessState.from(true,false))
         assertEquals(MediaAccessState.FULL,MediaAccessState.from(true,true))
     }
+    @Test fun permissionScopeIsIndependentOfEligibility(){
+        for(images in listOf(false,true))for(videos in listOf(false,true))for(selected in listOf(false,true)){
+            val access=MediaPermissionSnapshot(images,videos,selected)
+            assertEquals(images||videos||selected,access.available)
+            assertEquals(images&&videos,access.fullLibrary)
+            assertEquals(images,access.adequate(false))
+            assertEquals(images&&videos,access.adequate(true))
+            assertEquals(images,access.canVerifyMissing(Kind.PHOTO))
+            assertEquals(images,access.canVerifyMissing(Kind.SCREENSHOT))
+            assertEquals(videos,access.canVerifyMissing(Kind.VIDEO))
+            assertEquals(videos,access.canVerifyMissing(Kind.SCREEN_RECORDING))
+            assertFalse(access.canVerifyMissing(null))
+        }
+    }
+    @Test fun completedReorderRejectsCancelledStaleAndInvalidDrops(){
+        val original=Preferences().sections
+        val moved=NavigationOrder.moving(original,Section.HOME,3)
+        assertEquals(moved,NavigationOrder.committed(original,moved,original,true))
+        assertNull(NavigationOrder.committed(original,moved,original,false))
+        assertNull(NavigationOrder.committed(original,moved,original.reversed(),true))
+        assertNull(NavigationOrder.committed(original,original,original,true))
+        assertNull(NavigationOrder.committed(original,moved+Section.HOME,original,true))
+        assertEquals(0,NavigationOrder.targetSlot(31f,60f,4,0))
+        assertEquals(1,NavigationOrder.targetSlot(35f,60f,4,0))
+        assertEquals(1,NavigationOrder.targetSlot(29f,60f,4,1))
+        assertEquals(0,NavigationOrder.targetSlot(25f,60f,4,1))
+        assertEquals(3,NavigationOrder.targetSlot(300f,60f,4,0))
+        assertEquals(0,NavigationOrder.targetSlot(-40f,60f,4,3))
+    }
     @Test fun navigationUsesEnabledListAndRetainsHome(){
         val original=Preferences(sections=listOf(Section.HOME,Section.GUIDE,Section.SETTINGS))
         val moved=original.moveSection(Section.SETTINGS,Section.HOME)

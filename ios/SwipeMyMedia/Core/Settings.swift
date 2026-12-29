@@ -8,6 +8,16 @@ enum Section: String, Codable, CaseIterable { case home, deletionQueue, statisti
 
 // The same pure insertion rule drives accessibility moves and drag previews.
 enum NavigationOrder{
+    static func committed(original:[Section],proposed:[Section],current:[Section],completed:Bool)->[Section]?{
+        guard completed,current==original,proposed != original,proposed.count==original.count,Set(proposed)==Set(original),Set(proposed).count==proposed.count else{return nil}
+        return proposed
+    }
+    static func targetSlot(offset:Double,stride:Double,count:Int,current:Int)->Int{
+        let candidate=slot(offset:offset,stride:stride,count:count)
+        guard (0..<max(0,count)).contains(current),stride>0,stride.isFinite,offset.isFinite else{return candidate}
+        if candidate>current && offset/stride<Double(current)+0.58 || candidate<current && offset/stride>Double(current)-0.58{return current}
+        return candidate
+    }
     static func moving(_ sections:[Section],_ section:Section,to index:Int)->[Section]{
         guard let from=sections.firstIndex(of:section),sections.indices.contains(index),from != index else{return sections}
         var next=sections;next.remove(at:from);next.insert(section,at:index);return next

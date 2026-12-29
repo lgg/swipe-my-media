@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import io.github.lgg.swipemymedia.ui.*
+import io.github.lgg.swipemymedia.core.MediaPermissionSnapshot
 
 class MainActivity: ComponentActivity() {
     private val controller:AppController by viewModels()
@@ -30,15 +31,15 @@ class MainActivity: ComponentActivity() {
         Build.VERSION.SDK_INT>=33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO)
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
-    private fun accessAvailable():Boolean=mediaPermissions().any{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
-    private fun fullAccess():Boolean=if(Build.VERSION.SDK_INT>=33)checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)==PackageManager.PERMISSION_GRANTED&&(!controller.prefs.includeVideos||checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)==PackageManager.PERMISSION_GRANTED)else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED
-    private fun fullLibraryAccess():Boolean=if(Build.VERSION.SDK_INT>=33)
-        checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)==PackageManager.PERMISSION_GRANTED &&
-        checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)==PackageManager.PERMISSION_GRANTED
-        else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED
+    private fun granted(permission:String)=checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED
+    private fun permissionSnapshot():MediaPermissionSnapshot=if(Build.VERSION.SDK_INT>=33)
+        MediaPermissionSnapshot(granted(Manifest.permission.READ_MEDIA_IMAGES),granted(Manifest.permission.READ_MEDIA_VIDEO),
+            Build.VERSION.SDK_INT>=34&&granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
+        else granted(Manifest.permission.READ_EXTERNAL_STORAGE).let{MediaPermissionSnapshot(it,it)}
     private fun refreshAccess():Boolean {
-        access=accessAvailable()
-        return controller.setAccess(access,fullAccess(),fullLibraryAccess())
+        val snapshot=permissionSnapshot()
+        access=snapshot.available
+        return controller.setAccess(snapshot)
     }
     private fun openAppSettings(){
         startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+packageName)))
@@ -70,16 +71,16 @@ class MainActivity: ComponentActivity() {
                 }
             }
             val requestAccess:()->Unit={
-                if(!fullLibraryAccess()){
+                if(!permissionSnapshot().fullLibrary){
                     val asked=getSharedPreferences("permission_prompts",MODE_PRIVATE)
                     val selected=Build.VERSION.SDK_INT>=34 &&
                         checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)==PackageManager.PERMISSION_GRANTED
                     val missing=mediaPermissions().filter{it!=Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED && checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}
-                    if(!selected && asked.getBoolean("media_requested",false) &&
+                    if(!selected && missing.isNotEmpty() && missing.all{asked.getBoolean("asked:"+it,false)} &&
                         missing.none{shouldShowRequestPermissionRationale(it)}){
                         openAppSettings()
                     }else{
-                        asked.edit().putBoolean("media_requested",true).apply()
+                        asked.edit().apply{missing.forEach{putBoolean("asked:"+it,true)}}.apply()
                         permissions.launch(mediaPermissions())
                     }
                 }

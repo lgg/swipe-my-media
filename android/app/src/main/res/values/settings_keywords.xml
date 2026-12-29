@@ -35,4 +35,6 @@
     <string name="keywords_date_format">date locale format year month day</string>
     <string name="keywords_time_format">12 hour 24 hour clock</string>
     <string name="keywords_swipe_action_labels">swipe gesture preview text action icon</string>
+    <string name="keywords_access">App permissions media access full limited permission grant photos videos settings</string>
+    <string name="keywords_navigation">Enabled navigation items Disabled navigation items tabs order reorder drag move navigation sections</string>
 </resources>

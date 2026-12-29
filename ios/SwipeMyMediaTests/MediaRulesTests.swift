@@ -188,6 +188,21 @@ final class MediaRulesTests: XCTestCase {
         p.reset(.navigation);XCTAssertEqual(p.sections,defaults)
     }
 
+    func testCompletedReorderRejectsCancelledStaleAndInvalidDrops(){
+        let original=Preferences().sections
+        let moved=NavigationOrder.moving(original,.home,to:3)
+        XCTAssertEqual(NavigationOrder.committed(original:original,proposed:moved,current:original,completed:true),moved)
+        XCTAssertNil(NavigationOrder.committed(original:original,proposed:moved,current:original,completed:false))
+        XCTAssertNil(NavigationOrder.committed(original:original,proposed:moved,current:Array(original.reversed()),completed:true))
+        XCTAssertNil(NavigationOrder.committed(original:original,proposed:original,current:original,completed:true))
+        XCTAssertNil(NavigationOrder.committed(original:original,proposed:moved+[.home],current:original,completed:true))
+        XCTAssertEqual(NavigationOrder.targetSlot(offset:31,stride:60,count:4,current:0),0)
+        XCTAssertEqual(NavigationOrder.targetSlot(offset:35,stride:60,count:4,current:0),1)
+        XCTAssertEqual(NavigationOrder.targetSlot(offset:29,stride:60,count:4,current:1),1)
+        XCTAssertEqual(NavigationOrder.targetSlot(offset:25,stride:60,count:4,current:1),0)
+        XCTAssertEqual(NavigationOrder.targetSlot(offset:300,stride:60,count:4,current:0),3)
+        XCTAssertEqual(NavigationOrder.targetSlot(offset:-40,stride:60,count:4,current:3),0)
+    }
     func testScreenshotArrivalMaintainsUniqueCatalogKeys() throws{
         let initial=try fixture().assets
         let shot=Media(id:"new-shot",created:1735164000000,bytes:1024,kind:.screenshot)
