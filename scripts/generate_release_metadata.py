@@ -12,6 +12,7 @@ from pathlib import Path
 BASE = "https://lgg.github.io/swipe-my-media/"
 RELEASE = "https://github.com/lgg/swipe-my-media/releases/download/"
 BUNDLE = "io.github.lgg.swipemymedia"
+SOURCE_DESCRIPTION = "Sort photos and videos with a swipe"
 
 def digest(path):
     with path.open("rb") as stream:
@@ -50,7 +51,7 @@ def generate(tag, directory, output, previous=None):
             if old.get("bundleIdentifier") == BUNDLE:
                 app["versions"] += [v for v in old.get("versions", []) if v["version"] != tag[1:]]
     source = {"name": "Swipe My Media", "identifier": BUNDLE + ".source",
-        "subtitle": "Official releases", "description": "Native media organization.",
+        "subtitle": SOURCE_DESCRIPTION, "description": SOURCE_DESCRIPTION,
         "iconURL": BASE + "app-icon.png", "website": BASE, "tintColor": "#26B96A",
         "apps": [app], "news": []}
     output.mkdir(parents=True, exist_ok=True)

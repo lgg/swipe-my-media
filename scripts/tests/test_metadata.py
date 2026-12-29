@@ -26,6 +26,8 @@ class ReleaseMetadataTests(unittest.TestCase):
         output=self.path/"pages"
         M.generate("v1.0.0",self.path,output)
         source=json.loads((output/"source.json").read_text())
+        self.assertEqual(source["subtitle"], "Sort photos and videos with a swipe")
+        self.assertEqual(source["description"], source["subtitle"])
         version=source["apps"][0]["versions"][0]
         self.assertEqual(version["size"],self.ipa.stat().st_size)
         self.assertEqual(version["version"],"1.0.0")

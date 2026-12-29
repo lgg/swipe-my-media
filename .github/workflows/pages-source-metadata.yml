@@ -1,0 +1,113 @@
+name: Publish source descriptions
+on:
+  push:
+    branches: [master]
+    paths:
+      - scripts/generate_release_metadata.py
+      - .github/workflows/pages-source-metadata.yml
+  workflow_dispatch:
+concurrency:
+  group: pages-publication
+  cancel-in-progress: false
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test release metadata
+        run: python -m unittest discover -s scripts/tests -p test_metadata.py
+      - name: Update only the published source descriptions
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          import urllib.request
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from generate_release_metadata import BASE, BUNDLE, SOURCE_DESCRIPTION, RELEASE
+          output = Path("published-pages")
+          output.mkdir()
+          # Preserve the published site's assets, release metadata and version history.
+          def fetch(name):
+              with urllib.request.urlopen(BASE + name, timeout=30) as response:
+                  return response.read()
+          for path in sorted(Path("pages").rglob("*")):
+              if path.is_file():
+                  name = path.relative_to("pages")
+                  if name.as_posix() in ("source.json", "release.json"):
+                      continue
+                  destination = output / name
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  destination.write_bytes(fetch(name.as_posix()))
+          release_bytes = fetch("release.json")
+          source = json.loads(fetch("source.json"))
+          metadata = json.loads(release_bytes)
+          if source.get("identifier") != BUNDLE + ".source":
+              raise ValueError("Unexpected source identity")
+          app = next(a for a in source["apps"] if a["bundleIdentifier"] == BUNDLE)
+          version = app["versions"][0]
+          if version["downloadURL"] != RELEASE + metadata["tag"] + "/SwipeMyMedia-ios.ipa":
+              raise ValueError("Published IPA URL does not match release metadata")
+          if version["size"] != metadata["ipa"]["bytes"]:
+              raise ValueError("Published IPA size does not match release metadata")
+          source["subtitle"] = SOURCE_DESCRIPTION
+          source["description"] = SOURCE_DESCRIPTION
+          (output / "source.json").write_text(json.dumps(source, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          (output / "release.json").write_bytes(release_bytes)
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: published-pages
+          retention-days: 1
+  deploy:
+    needs: prepare
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: windows-2022
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
+  verify:
+    needs: deploy
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the live source
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          import time
+          import urllib.request
+          sys.path.insert(0, "scripts")
+          from generate_release_metadata import BASE, BUNDLE, SOURCE_DESCRIPTION
+          for _ in range(12):
+              try:
+                  with urllib.request.urlopen(BASE + "source.json?verify=" + str(time.time_ns()), timeout=20) as response:
+                      source = json.load(response)
+                  if (source.get("identifier") == BUNDLE + ".source"
+                      and source.get("subtitle") == SOURCE_DESCRIPTION
+                      and source.get("description") == SOURCE_DESCRIPTION):
+                      print("Published source description:", SOURCE_DESCRIPTION)
+                      break
+              except (OSError, ValueError):
+                  pass
+              time.sleep(10)
+          else:
+              raise RuntimeError("Published source description not verified")
+          PY
