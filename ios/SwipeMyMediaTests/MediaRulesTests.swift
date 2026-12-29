@@ -171,6 +171,23 @@ final class MediaRulesTests: XCTestCase {
         XCTAssertFalse(try PreferenceStore.decode(JSONEncoder().encode(decoded)).swipeActionLabels)
     }
 
+    func testDefaultNavigationAndDragInsertion() throws{
+        let defaults:[Section]=[.home,.deletionQueue,.statistics,.settings]
+        XCTAssertEqual(Preferences().sections,defaults)
+        XCTAssertEqual(NavigationOrder.slot(offset:29,stride:60,count:4),0)
+        XCTAssertEqual(NavigationOrder.slot(offset:31,stride:60,count:4),1)
+        XCTAssertEqual(NavigationOrder.slot(offset:400,stride:60,count:4),3)
+        XCTAssertEqual(NavigationOrder.slot(offset:-100,stride:60,count:4),0)
+        let moved=NavigationOrder.moving(defaults,.home,to:3)
+        XCTAssertEqual(moved,[.deletionQueue,.statistics,.settings,.home])
+        XCTAssertEqual(NavigationOrder.moving(moved,.home,to:0),defaults)
+        XCTAssertEqual(NavigationOrder.moving(moved,.history,to:0),moved)
+        XCTAssertEqual(Set(moved),Set(defaults))
+        var p=Preferences();p.sections=moved
+        XCTAssertEqual(try PreferenceStore.decode(JSONEncoder().encode(p)).sections,moved)
+        p.reset(.navigation);XCTAssertEqual(p.sections,defaults)
+    }
+
     func testScreenshotArrivalMaintainsUniqueCatalogKeys() throws{
         let initial=try fixture().assets
         let shot=Media(id:"new-shot",created:1735164000000,bytes:1024,kind:.screenshot)

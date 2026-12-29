@@ -312,3 +312,8 @@
 "availability_explanation" = "Shows whether the media is locally available, requires iCloud access, or has not been checked. Does not change media permissions.";
 "scrubber_explanation" = "Keep the video timeline, seeking and play/pause controls visible.";
 "access_full" = "Full media access granted.";
+
+"access_limited" = "Limited media access granted.";
+"access_denied" = "Media access is not granted.";
+"access_restricted" = "Media access is restricted by system settings.";
+"clear_search" = "Clear search";

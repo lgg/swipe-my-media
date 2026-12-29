@@ -262,4 +262,9 @@
     <string name="date_added_value">Added: %1$s</string>
     <string name="date_modified_value">Modified: %1$s</string>
     <string name="scrubber_explanation">Keep the video timeline, seeking and play/pause controls visible.</string>
+    <string name="access_full">Full media access granted.</string>
+    <string name="access_limited">Limited media access granted.</string>
+    <string name="access_denied">Media access is not granted.</string>
+    <string name="open_app_permissions">Open app permissions in Settings</string>
+    <string name="clear_search">Clear search</string>
 </resources>

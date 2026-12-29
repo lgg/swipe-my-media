@@ -54,6 +54,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     private var refreshPlan=MediaRefreshPlan()
     private var photoBaseline:PHFetchResult<PHAsset>?
     private var lastAuthorization:PHAuthorizationStatus?
+    @Published private(set) var mediaAuthorization=PhotoLibrary.authorization
     private var rowByID:[String:AssetRow]=[:]
     @Published var problem:String?
     @Published var active:Catalog?
@@ -178,8 +179,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     func requestAccess() {
         Task{
             let result=await PhotoLibrary.requestAccess()
-            if result == .authorized || result == .limited { observe();refresh() }
-            else{problem=L("error_access")}
+            refresh()
+            if result != .authorized && result != .limited{problem=L("error_access")}
         }
     }
     func observe(){
@@ -234,6 +235,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     }
     func refresh(){
         let authorization=PhotoLibrary.authorization
+        if mediaAuthorization != authorization{mediaAuthorization=authorization}
         if authorization != lastAuthorization{
             lastAuthorization=authorization
             scanComplete=false;localAvailability.removeAll()
