@@ -45,6 +45,7 @@ enum ReminderSchedule{
                 let library=PhotoLibrary()
                 try library.enumerate(library.visibleAssets()){rows,_,_ in
                     try Task.checkCancellation()
+                    guard try PreferenceStore().read().notificationEnabled else{throw CancellationError()}
                     for row in rows{
                         let old=known[row.id]
                         if p.eligibility.permits(row.media(sync:p.systemFavorites)) && (old==nil || old?.confirmedTrash==true || old?.decision==Decision.unsorted.rawValue){unsorted+=1}
@@ -64,6 +65,7 @@ enum ReminderSchedule{
                 defaults.set(day,forKey:"threshold.lastCheck")
                 if unsorted>latest.notificationThreshold && elapsed("threshold.lastAlert"){
                     let content=UNMutableNotificationContent();content.title=L("app_name");content.body=String(format:L("reminder_message"),unsorted);content.sound = .default
+                    guard try PreferenceStore().read().notificationEnabled else{task.setTaskCompleted(success:true);return}
                     try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:identifier,content:content,trigger:nil))
                     defaults.set(day,forKey:"threshold.lastAlert")
                 }

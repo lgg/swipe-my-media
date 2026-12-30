@@ -85,6 +85,25 @@ class MainActivity: ComponentActivity() {
                     }
                 }
             }
+            val systemDark=androidx.compose.foundation.isSystemInDarkTheme()
+            val dark=when(controller.prefs.theme){
+                io.github.lgg.swipemymedia.core.Theme.SYSTEM->systemDark
+                io.github.lgg.swipemymedia.core.Theme.AMOLED->true
+                io.github.lgg.swipemymedia.core.Theme.LIGHT->false
+            }
+            SideEffect {
+                val barColor=if(dark)android.graphics.Color.BLACK else android.graphics.Color.rgb(250,250,250)
+                window.decorView.setBackgroundColor(barColor)
+                @Suppress("DEPRECATION")
+                window.navigationBarColor=barColor
+                @Suppress("DEPRECATION")
+                window.statusBarColor=barColor
+                window.isNavigationBarContrastEnforced=false
+                androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).apply{
+                    isAppearanceLightNavigationBars=!dark
+                    isAppearanceLightStatusBars=!dark
+                }
+            }
             SwipeTheme(controller.prefs) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)){SwipeApp(controller,access,requestAccess,native,{directory.launch(null)})}
             }

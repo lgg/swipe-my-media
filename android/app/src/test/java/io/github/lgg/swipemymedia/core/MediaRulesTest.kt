@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MediaRulesTest {
+    @Test fun trashLimitDependsOnActualApiAndTarget(){
+        assertEquals(Int.MAX_VALUE,TrashRequests.limit(35,35))
+        assertEquals(Int.MAX_VALUE,TrashRequests.limit(36,35))
+        assertEquals(2000,TrashRequests.limit(36,36))
+        assertEquals(listOf(1200),(1..1200).toList().chunked(TrashRequests.limit(35,35)).map{it.size})
+        assertEquals(listOf(2000,1),(1..2001).toList().chunked(TrashRequests.limit(36,36)).map{it.size})
+    }
     @Test fun achievementsOnlyRealThresholds(){
         assertTrue(AchievementRules.earned(99,99_999_999,0,0).isEmpty())
         assertEquals(setOf("sorted:100","volume:100000000","catalog:1","completion:1"),AchievementRules.earned(100,100_000_000,1,1))

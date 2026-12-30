@@ -85,6 +85,37 @@ class MediaStoreLibrary(private val context: Context) {
         processed
     }
 
+    fun durationMillis(row:AssetRow):Long?=try{
+        resolver.query(Uri.parse(row.uri),arrayOf(MediaStore.Video.VideoColumns.DURATION),null,null,null)?.use{
+            if(it.moveToFirst()&&!it.isNull(0))it.getLong(0).takeIf{n->n>0L}else null
+        }
+    }catch(_:Exception){null}
+
+    fun reviewThumbnail(row:AssetRow):android.graphics.Bitmap?{
+        if(!row.present)return null
+        val uri=Uri.parse(row.uri)
+        val video=row.kind==Kind.VIDEO.name||row.kind==Kind.SCREEN_RECORDING.name
+        fun usable(bitmap:android.graphics.Bitmap?):Boolean{
+            if(bitmap==null||bitmap.width==0||bitmap.height==0)return false
+            if(!video||bitmap.config==android.graphics.Bitmap.Config.HARDWARE)return true
+            return (1..4).any{x->(1..4).any{y->
+                val pixel=bitmap.getPixel(bitmap.width*x/5,bitmap.height*y/5)
+                android.graphics.Color.red(pixel)+android.graphics.Color.green(pixel)+android.graphics.Color.blue(pixel)>36
+            }}
+        }
+        val thumbnail=try{resolver.loadThumbnail(uri,android.util.Size(320,320),null)}catch(_:Exception){null}
+        if(usable(thumbnail))return thumbnail
+        if(!video)return null
+        // Some providers return a black first frame for a video; try a later actual frame,
+        // never a fabricated preview. Keep the explicit video fallback if it is unavailable.
+        val retriever=android.media.MediaMetadataRetriever()
+        return try{
+            retriever.setDataSource(context,uri)
+            val midpoint=(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)*500
+            retriever.getScaledFrameAtTime(midpoint,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,320,320).takeIf{usable(it)}
+        }catch(_:Exception){null}finally{runCatching{retriever.release()}}
+    }
+
     private fun embeddedDate(uri:Uri,video:Boolean,mime:String):Long?=try{
         if(video){
             val retriever=android.media.MediaMetadataRetriever()

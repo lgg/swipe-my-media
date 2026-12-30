@@ -4,6 +4,18 @@ final class LibraryDatabaseTests:XCTestCase {
     private func sample(bytes:Int64=100)->AssetRow {
         AssetRow(id:"asset-1",name:"img.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:bytes,revised:1)
     }
+    func testQueueReturnIsNotUndoAndPreservesLifetimeAndOtherDecisions() throws {
+        let store=try LibraryDatabase(path:":memory:")
+        let first=sample()
+        let other=AssetRow(id:"asset-2",name:"img2.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:100,revised:1)
+        try store.reconcile([first,other])
+        try store.commit(first.id,action:.keep);try store.commit(first.id,action:.trash);try store.commit(other.id,action:.trash)
+        try store.returnQueued([first.id,"stale"])
+        XCTAssertEqual(try store.assets().first{$0.id==first.id}?.decision,Decision.unsorted.rawValue)
+        XCTAssertEqual(try store.pending().map(\.id),[other.id])
+        let old=try XCTUnwrap(store.lifetime().first{$0.assetId==first.id})
+        XCTAssertTrue(old.sorted);XCTAssertFalse(old.trashed)
+    }
     func testTrashMarkAndUndo() throws {
         let store=try LibraryDatabase(path:":memory:")
         try store.reconcile([sample()])

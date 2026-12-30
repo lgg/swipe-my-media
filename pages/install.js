@@ -18,13 +18,17 @@ for(const button of document.querySelectorAll("[data-copy]")){
     });
 }
 function link(id,url){const a=byId(id);a.href=url;a.hidden=false;}
-function releaseLinks(tag,source){
-    if(!/^v\d+\.\d+\.\d+$/.test(tag))throw Error("invalid release");
+function releaseLinks(data,source){
+    const androidTag=typeof data==="string"?data:data.android?.tag??data.tag;
+    const iosTag=typeof data==="string"?data:data.ios?.tag??data.tag;
+    const tag=androidTag;
+    if(![androidTag,iosTag].every(t=>/^v\d+\.\d+\.\d+$/.test(t)))throw Error("invalid release");
     if(source!=="https://lgg.github.io/swipe-my-media/source.json")throw Error("invalid source");
     const base="https://github.com/lgg/swipe-my-media/releases/download/"+tag+"/";
-    const ipa=base+"SwipeMyMedia-ios.ipa";
+    const iosBase="https://github.com/lgg/swipe-my-media/releases/download/"+iosTag+"/";
+    const ipa=iosBase+"SwipeMyMedia-ios.ipa";
     return {
-        apk:base+"SwipeMyMedia-android.apk",ipa,checksums:base+"SHA256SUMS.txt",
+        apk:base+"SwipeMyMedia-android.apk",ipa,checksums:base+"SHA256SUMS.txt",ioschecksums:iosBase+"SHA256SUMS.txt",
         altstore:"altstore://source?url="+encodeURIComponent(source),
         sidestore:"sidestore://source?url="+encodeURIComponent(source),
         livecontainer:"livecontainer://install?url="+encodeURIComponent(ipa),
@@ -34,8 +38,9 @@ function releaseLinks(tag,source){
     };
 }
 fetch("release.json",{cache:"no-cache"}).then(response=>{if(!response.ok)throw Error("release unavailable");return response.json();}).then(data=>{
-    const links=releaseLinks(data.tag,byId("source").value);
+    const links=releaseLinks(data,byId("source").value);
     for(const [id,url] of Object.entries(links))link(id,url);
-    byId("version").textContent=data.tag;
+    const a=data.android?.tag??data.tag, i=data.ios?.tag??data.tag;
+    byId("version").textContent=a===i?a:"Android "+a+" · iOS "+i;
     byId("more-installers").hidden=false;
 }).catch(()=>{byId("version").textContent="No verified release available";});

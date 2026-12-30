@@ -54,6 +54,7 @@ class ThresholdWorker(context:Context,parameters:WorkerParameters):CoroutineWork
         var unsorted=0
         try{
             MediaStoreLibrary(applicationContext).enumerate(Source(p.source,p.recursive,p.sourceVolume)){batch,_->
+                if(!PreferenceStore(applicationContext).read().notificationEnabled)throw kotlinx.coroutines.CancellationException("Reminder disabled")
                 val known=db.assets(batch.map{it.id}).associateBy{it.id}
                 for(row in batch){
                     val old=known[row.id]
@@ -74,6 +75,7 @@ class ThresholdWorker(context:Context,parameters:WorkerParameters):CoroutineWork
             val manager=applicationContext.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(ReminderSchedule.channel,applicationContext.getString(R.string.notification_enabled),NotificationManager.IMPORTANCE_DEFAULT))
             if(!preferences.edit().putLong("last-alert",day).commit())return Result.success()
+            if(!PreferenceStore(applicationContext).read().notificationEnabled)return Result.success()
             manager.notify(ReminderSchedule.notification,NotificationCompat.Builder(applicationContext,ReminderSchedule.channel)
                 .setSmallIcon(R.drawable.notification_icon)
                 .setContentTitle(applicationContext.getString(R.string.app_name))

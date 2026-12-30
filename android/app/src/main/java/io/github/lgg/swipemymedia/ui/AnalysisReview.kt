@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
     BackHandler(enabled=!submitting){close()}
     LaunchedEffect(duplicates){
         val analyzer=LocalAnalysis(context,c.library)
-        val rows=c.scopedMedia.mapNotNull{known[it.id]}.filter{it.decision!=Decision.PENDING.name&&(duplicates||it.decision==Decision.UNSORTED.name)}
+        val rows=c.scopedMedia.mapNotNull{known[it.id]}.filter{duplicates||it.decision==Decision.UNSORTED.name}
         revisions=rows.associate{it.id to it.revised}
         if(duplicates)exact=analyzer.duplicates(rows,c.prefs.systemFavorites){a,b->withContext(Dispatchers.Main){count=a;total=b}}
         else{
@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
         unreadable=analyzer.unreadable
         scanning=false
     }
-    Column(Modifier.fillMaxSize().padding(12.dp)){
+    Column(Modifier.fillMaxSize().padding(16.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){SmallIcon(Mark.BACK,R.string.back,!submitting,close);Text(stringResource(if(duplicates)R.string.duplicates else R.string.series),style=MaterialTheme.typography.titleLarge)}
         if(scanning){LinearProgressIndicator(progress={if(total==0)0f else count.toFloat()/total},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.count_total,count,total))}
         else {
@@ -66,24 +66,38 @@ import kotlinx.coroutines.launch
             if(duplicates){
                 if(exact.isEmpty())Text(stringResource(R.string.no_groups))
                 else{
-                    Text(stringResource(R.string.duplicate_summary,exact.size,bytesText(exact.sumOf{it.extraBytes?:0})?:stringResource(R.string.unknown_size)))
-                    OutlinedButton({selected=exact.flatMap{group->group.items.filter{it.id!=group.suggested.id}.map{it.id}}.toSet()}){Text(stringResource(R.string.select_extra))}
-                    LazyVerticalGrid(columns=GridCells.Adaptive(130.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        exact.forEach{group->
-                            item(key="group:"+group.digest,span={GridItemSpan(maxLineSpan)}){Text(stringResource(R.string.duplicate_summary,group.items.size,bytesText(group.extraBytes)?:stringResource(R.string.unknown_size)),style=MaterialTheme.typography.titleSmall)}
-                            items(group.items,key={it.id}){item->
-                                Card{Column(Modifier.padding(6.dp)){
-                                    Box(Modifier.fillMaxWidth().aspectRatio(1f)){
-                                        known[item.id]?.let{Thumbnail(it,Modifier.fillMaxSize().clickable{preview=item.id})}
-                                        Checkbox(item.id in selected,{checked->selected=if(checked)selected+item.id else selected-item.id},modifier=Modifier.align(Alignment.TopEnd))
-                                    }
-                                    Text(known[item.id]?.name ?: "",maxLines=1,style=MaterialTheme.typography.bodySmall)
-                                    if(item.id==group.suggested.id)Text(stringResource(R.string.suggested_keep),style=MaterialTheme.typography.labelSmall)
-                                }}
+                    val currentGroups=exact.map{g->g to g.items.mapNotNull{candidate->known[candidate.id]?.takeIf{row->row.present&&row.revised==revisions[row.id]}?.copy(bytes=candidate.bytes)}}.filter{it.second.size>1}.map{(group,rows)->DuplicateGroup(group.digest,group.items.filter{item->rows.any{it.id==item.id}}) to rows}
+                    val validIDs=currentGroups.flatMap{(_,items)->items.filter{it.decision!=Decision.PENDING.name}.map{it.id}}.toSet()
+                    LaunchedEffect(validIDs){selected=selected.intersect(validIDs)}
+                    val selectedRows=currentGroups.flatMap{it.second}.filter{it.id in selected&&it.id in validIDs}
+                    val extras=currentGroups.flatMap{(g,items)->items.filter{it.id!=g.suggested.id}}
+                    Card(Modifier.fillMaxWidth()){
+                        Column(Modifier.fillMaxWidth().padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                            Row(Modifier.fillMaxWidth()){
+                                Metric(currentGroups.size.toString(),stringResource(R.string.duplicate_groups),Modifier.weight(1f))
+                                Metric(queueSize(extras),stringResource(R.string.extra_copies),Modifier.weight(1f))
+                            }
+                            Button({selected=currentGroups.flatMap{(group,items)->items.filter{it.id!=group.suggested.id&&it.id in validIDs}.map{it.id}}.toSet()},modifier=Modifier.fillMaxWidth(),enabled=!submitting){Text(stringResource(R.string.auto_select_extra))}
+                            Text(stringResource(R.string.auto_select_explanation),style=MaterialTheme.typography.bodySmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                        }
+                    }
+                    LazyVerticalGrid(columns=GridCells.Adaptive(166.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        currentGroups.forEachIndexed{index,(group,items)->
+                            item(key="group:"+group.digest,span={GridItemSpan(maxLineSpan)}){
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                    Text(stringResource(R.string.duplicate_group,index+1),modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                                    Text(stringResource(R.string.identical_files,items.size),style=MaterialTheme.typography.labelSmall)
+                                    Spacer(Modifier.width(6.dp))
+                                    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(8.dp),color=MaterialTheme.colorScheme.surfaceVariant){Text(stringResource(R.string.group_total,queueSize(items)),Modifier.padding(horizontal=5.dp,vertical=3.dp),style=MaterialTheme.typography.labelSmall)}
+                                }
+                            }
+                            items(items,key={it.id}){row->
+                                ReviewCard(row,c,row.id in selected,{checked->if(row.id in validIDs)selected=if(checked)selected+row.id else selected-row.id},{preview=row.id},recommended=row.id==group.suggested.id,selectable=row.id in validIDs)
                             }
                         }
                     }
-                    Button({confirm=true},enabled=selected.isNotEmpty()&&!submitting,modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.mark_selected))}
+                    SelectionFooter(selectedRows){selected=emptySet()}
+                    Button({confirm=true},enabled=selectedRows.isNotEmpty()&&!submitting,modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.add_deletion_queue))}
                 }
             }else if(seriesIndex>=series.size)Text(stringResource(R.string.no_groups))
             else{
@@ -114,7 +128,7 @@ import kotlinx.coroutines.launch
         }
     }
     preview?.let{id->known[id]?.let{row->FullscreenPreview(row,c){preview=null}}}
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(if(duplicates)R.string.mark_selected else R.string.duel_confirm))},confirmButton={TextButton({
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(if(duplicates){if(exact.any{group->group.items.any{it.id in selected}&&group.items.all{it.id in selected||known[it.id]?.decision==Decision.PENDING.name||known[it.id]?.present!=true||known[it.id]?.revised!=revisions[it.id]}})R.string.no_survivor else R.string.add_deletion_queue}else R.string.duel_confirm))},confirmButton={TextButton({
         confirm=false;submitting=true
         scope.launch{
             try{

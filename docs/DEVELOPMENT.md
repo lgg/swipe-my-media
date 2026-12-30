@@ -93,3 +93,7 @@ Static checks verify control wiring and resource references, not visual layout.
 Manual acceptance should include narrow/large text layouts, theme changes,
 native permission dialogs, reorder gestures, PhotoKit notification arrival and
 real OEM date metadata.
+
+## Scoped verification and promotion (1.1.0)
+
+Set `release-intent.json` to the current master base SHA, explicit `publish` components (`android`, `ios`, `website`) and a unique stable `tag` only when publishing an app. Increment version/build only for selected apps. Changes in shared inputs require verification of affected components even when not published. Push the audited revision once to `verify/<pack>`; retry only failed jobs in that run. After an authorized merge of the identical tree, dispatch Promote verified release on master with that CI run ID and the alphabetically sorted comma-separated publication scope. Native-only publication updates dependent installer metadata; website-only publication preserves both existing apps and source history. iOS-only tags are not marked GitHub latest, preserving the APK updater route. No promotion happens automatically on merging.

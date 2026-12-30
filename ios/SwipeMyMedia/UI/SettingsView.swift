@@ -27,7 +27,7 @@ struct SettingsView:View {
     @State var resetNavigation=false
     @Environment(\.openURL) var openURL
     @Environment(\.colorScheme) var colors
-    let categories=["general","appearance","sorting","playback","album_favorites","achievements","notifications","help_data"]
+    let categories=["general","appearance","sorting","playback","album_favorites","achievements","notifications","about"]
     private func binding<T>(_ path:WritableKeyPath<Preferences,T>)->Binding<T> {
         Binding(get:{model.preferences[keyPath:path]},set:{value in model.update{$0[keyPath:path]=value}})
     }
@@ -62,38 +62,41 @@ struct SettingsView:View {
         rows.append(choice("mode","sorting",\.mode,CatalogMode.allCases){L($0 == .all ? "ungrouped":$0.rawValue)})
         rows.append(item("batch_size","sorting"){PositiveInteger(label:L("batch_size"),value:binding(\.batchSize))})
         rows.append(item("shuffle_count","sorting"){PositiveInteger(label:L("shuffle_count"),value:binding(\.shuffleLimitCount),minimum:0)})
-        rows.append(item("shuffle_minutes","sorting"){PositiveInteger(label:L("shuffle_minutes"),value:binding(\.shuffleLimitMinutes),minimum:0,maximum:1440)})
+        rows.append(item("shuffle_minutes","sorting"){VStack(alignment:.leading,spacing:4){PositiveInteger(label:L("shuffle_minutes"),value:binding(\.shuffleLimitMinutes),minimum:0,maximum:1440);Text(L("shuffle_helper")).font(.caption).foregroundStyle(.secondary)}})
         rows.append(choice("asset_order","sorting",\.assetOrder,AssetOrder.allCases){L($0.rawValue)})
         rows.append(choice("catalog_order","sorting",\.catalogOrder,CatalogOrder.allCases){L($0.rawValue)})
         rows += [
             toggle("include_videos","sorting",\.eligibility.videos),toggle("include_screenshots","sorting",\.eligibility.screenshots),toggle("include_recordings","sorting",\.eligibility.recordings),
-            toggle("hide_completed","sorting",\.hideCompleted),toggle("action_buttons","sorting",\.actionButtons),toggle("swipe_action_labels","sorting",\.swipeActionLabels),toggle("haptics","sorting",\.haptics),
+            toggle("hide_completed","sorting",\.hideCompleted),toggle("action_buttons","sorting",\.actionButtons),toggle("swipe_action_labels","sorting",\.swipeActionLabels),item("haptics","sorting"){VStack(alignment:.leading,spacing:4){Toggle(L("haptics"),isOn:binding(\.haptics));Text(L("haptics_helper")).font(.caption).foregroundStyle(.secondary)}},toggle("confirm_individual_returns","sorting",\.confirmIndividualReturns),
             toggle("show_progress","playback",\.progress),toggle("show_date","playback",\.creationDate),toggle("show_size","playback",\.fileSize),toggle("show_filename","playback",\.filename),item("availability","playback"){VStack(alignment:.leading){Toggle(L("availability"),isOn:binding(\.availability));Text(L("availability_explanation")).font(.caption).foregroundStyle(.secondary)}},
             toggle("autoplay","playback",\.autoplay),toggle("audio","playback",\.audio),toggle("loop","playback",\.loop),item("always_scrubber","playback"){VStack(alignment:.leading){Toggle(L("always_scrubber"),isOn:binding(\.alwaysScrubber));Text(L("scrubber_explanation")).font(.caption).foregroundStyle(.secondary)}},item("auto_advance","playback"){VStack(alignment:.leading){Toggle(L("auto_advance"),isOn:binding(\.autoAdvance));Text(L("auto_advance_explanation")).font(.caption).foregroundStyle(.secondary)}},
-            toggle("quick_albums","album_favorites",\.quickAlbums),toggle("system_favorites","album_favorites",\.systemFavorites),toggle("favorite_counts","album_favorites",\.favoriteCounts),
+            item("quick_albums","album_favorites"){VStack(alignment:.leading,spacing:4){Toggle(L("quick_albums"),isOn:binding(\.quickAlbums));Text(L("quick_albums_helper")).font(.caption).foregroundStyle(.secondary)}},toggle("system_favorites","album_favorites",\.systemFavorites),item("favorite_counts","album_favorites"){VStack(alignment:.leading,spacing:4){Toggle(L("favorite_counts"),isOn:binding(\.favoriteCounts));Text(L("favorite_counts_helper")).font(.caption).foregroundStyle(.secondary)}},
             choice("album_order","album_favorites",\.albumOrder,AlbumOrder.allCases){L($0.rawValue)},
             toggle("achievement_display","achievements",\.achievements),toggle("achievement_animations","achievements",\.achievementAnimation),toggle("congratulations","achievements",\.congratulations)
         ]
         if model.storyOffers>0{rows.append(toggle("story_offer","achievements",\.stories))}
+        rows.append(item("notification_intro","notifications"){Text(L("notification_intro")).font(.caption)})
         rows.append(item("notification_enabled","notifications"){ReminderToggle(model:model)})
         rows.append(item("notification_threshold","notifications"){PositiveInteger(label:L("notification_threshold"),value:binding(\.notificationThreshold),minimum:0)})
         rows.append(item("frequency","notifications"){PositiveInteger(label:L("frequency"),value:binding(\.notificationFrequencyDays),maximum:365)})
         rows.append(item("preferred_time","notifications"){ReminderTime(model:model)})
         rows.append(item("approximate","notifications"){Text(L("approximate")).font(.caption)})
-        rows.append(item("wizard","help_data"){Button(L("wizard"),action:wizard).buttonStyle(.bordered).controlSize(.large)})
-        rows.append(item("reset_gestures","help_data"){Button(L("reset_gestures")){resetSwipes=true}.buttonStyle(.bordered).controlSize(.large)})
-        rows.append(item("reset_navigation","help_data"){Button(L("reset_navigation")){resetNavigation=true}.buttonStyle(.bordered).controlSize(.large)})
-        rows.append(item("reset_sorting","help_data"){Button(L("reset_sorting")){resetSorting=true}.buttonStyle(.bordered).controlSize(.large)})
-        rows.append(item("reset_settings","help_data"){Button(L("reset_settings")){reset=true}.buttonStyle(.bordered).controlSize(.large)})
-        rows.append(item("about","help_data"){VStack(spacing:16){
-            Image("Brand").resizable().frame(width:70,height:70)
-            Text(L("app_name")+" "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")).font(.headline)
+        rows.append(item("wizard","general"){Button(L("wizard"),action:wizard).buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("reset_gestures","general"){Button(L("reset_gestures")){resetSwipes=true}.buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("reset_navigation","general"){Button(L("reset_navigation")){resetNavigation=true}.buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("reset_sorting","general"){Button(L("reset_sorting")){resetSorting=true}.buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("reset_settings","general"){Button(L("reset_settings")){reset=true}.buttonStyle(.bordered).controlSize(.large)})
+        rows.append(item("about","about"){VStack(spacing:16){
+            VStack(spacing:4){Image("Brand").resizable().frame(width:70,height:70);Text(L("app_name")).font(.headline);Text(String(format:L("version_label"),Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")).font(.caption)}
             Button(L("send_feedback")){if let url=URL(string:"https://t.me/f_contact_bot"){openURL(url)}}.buttonStyle(.borderedProminent).controlSize(.large)
-            HStack(spacing:4){Text(L("created_by_prefix"));Button{if let url=URL(string:"https://github.com/lgg"){openURL(url)}}label:{Text("lgg").underline()}.buttonStyle(.plain).accessibilityAddTraits(.isLink)}
             Button(L("star")){if let url=URL(string:"https://github.com/lgg/swipe-my-media"){openURL(url)}}.buttonStyle(.bordered).controlSize(.large)
+            HStack(spacing:4){Text(L("created_by_prefix"));Button{if let url=URL(string:"https://github.com/lgg"){openURL(url)}}label:{Text("lgg").underline()}.buttonStyle(.plain).accessibilityAddTraits(.isLink)}
         }.frame(maxWidth:.infinity).padding(.vertical,12)})
-        return rows
+        let order=["language","access","source","recursive","date_format","time_format","wizard","reset_gestures","reset_navigation","reset_sorting","reset_settings","theme","accent","liquid_glass","bottom_nav","navigation","up","down","left","right","sensitivity","include_videos","include_screenshots","include_recordings","mode","batch_size","hide_completed","asset_order","catalog_order","shuffle_count","shuffle_minutes","action_buttons","swipe_action_labels","haptics","confirm_individual_returns","show_progress","show_date","show_size","show_filename","availability","autoplay","audio","loop","always_scrubber","auto_advance","album_order","quick_albums","system_favorites","favorite_counts","achievement_display","achievement_animations","congratulations","story_offer","notification_intro","notification_enabled","notification_threshold","frequency","preferred_time","approximate","about"]
+        return rows.sorted{(order.firstIndex(of:$0.id) ?? Int.max)<(order.firstIndex(of:$1.id) ?? Int.max)}
     }
+    private let headings=["source":"heading_media_library","date_format":"heading_date_time","wizard":"heading_setup","reset_gestures":"heading_reset","theme":"heading_theme_accent","bottom_nav":"heading_navigation","up":"heading_swipe_gestures","include_videos":"heading_included_media","mode":"heading_catalog_org","asset_order":"heading_sort_order","shuffle_count":"heading_shuffle","action_buttons":"heading_feedback","show_progress":"heading_media_info","autoplay":"heading_video","auto_advance":"heading_after_playback","album_order":"heading_albums","system_favorites":"heading_favorites","achievement_display":"heading_display","congratulations":"heading_celebrations","notification_enabled":"heading_reminders","notification_threshold":"heading_conditions","frequency":"heading_schedule"]
+    private let sectionBySetting=["language":"language","access":"app_permissions","source":"heading_media_library","recursive":"heading_media_library","date_format":"heading_date_time","time_format":"heading_date_time","wizard":"heading_setup","reset_gestures":"heading_reset","reset_navigation":"heading_reset","reset_sorting":"heading_reset","reset_settings":"heading_reset","theme":"heading_theme_accent","accent":"heading_theme_accent","liquid_glass":"heading_theme_accent","bottom_nav":"heading_navigation","navigation":"heading_navigation","up":"heading_swipe_gestures","down":"heading_swipe_gestures","left":"heading_swipe_gestures","right":"heading_swipe_gestures","sensitivity":"heading_swipe_gestures","include_videos":"heading_included_media","include_screenshots":"heading_included_media","include_recordings":"heading_included_media","mode":"heading_catalog_org","batch_size":"heading_catalog_org","hide_completed":"heading_catalog_org","asset_order":"heading_sort_order","catalog_order":"heading_sort_order","shuffle_count":"heading_shuffle","shuffle_minutes":"heading_shuffle","action_buttons":"heading_feedback","swipe_action_labels":"heading_feedback","haptics":"heading_feedback","confirm_individual_returns":"heading_feedback","show_progress":"heading_media_info","show_date":"heading_media_info","show_size":"heading_media_info","show_filename":"heading_media_info","availability":"heading_media_info","autoplay":"heading_video","audio":"heading_video","loop":"heading_video","always_scrubber":"heading_video","auto_advance":"heading_after_playback","album_order":"heading_albums","quick_albums":"heading_albums","system_favorites":"heading_favorites","favorite_counts":"heading_favorites","achievement_display":"heading_display","achievement_animations":"heading_display","congratulations":"heading_celebrations","story_offer":"heading_celebrations","notification_intro":"notification_intro","notification_enabled":"heading_reminders","notification_threshold":"heading_conditions","frequency":"heading_schedule","preferred_time":"heading_schedule","approximate":"heading_schedule"]
     private func title(_ row:SettingItem)->String{
         if row.id=="access"{return L("app_permissions")}
         return Direction.allCases.contains(where:{$0.rawValue==row.id}) ? L("swipe_"+row.id):L(row.id)
@@ -101,7 +104,7 @@ struct SettingsView:View {
     private func changeQuery(_ value:String){query=value;target=nil;scrollRequest=UUID()}
     private func matches(_ row:SettingItem)->Bool{
         func normalize(_ value:String)->String{value.folding(options:[.diacriticInsensitive,.caseInsensitive],locale:.current)}
-        let haystack=normalize(title(row)+" "+L(row.id)+" "+L(row.group)+" "+L("keywords_"+row.id))
+        let haystack=normalize(title(row)+" "+L(row.id)+" "+L(row.group)+" "+(sectionBySetting[row.id].map{L($0)} ?? "")+" "+L("keywords_"+row.id))
         return normalize(query).split(whereSeparator:{ $0.isWhitespace }).allSatisfy{haystack.contains($0)}
     }
     var body:some View {
@@ -138,7 +141,7 @@ struct SettingsView:View {
                             }
                         }else{
                             ForEach(all.filter{$0.group==category}){row in
-                                row.view.padding(6).frame(maxWidth:.infinity,alignment:.leading).background(target==row.id ? Color(rgb:model.preferences.accent).opacity(0.16):Color.clear).clipShape(RoundedRectangle(cornerRadius:8)).id(row.id)
+                                VStack(alignment:.leading,spacing:4){if let heading=headings[row.id]{Text(L(heading)).font(.headline).padding(.top,8)};row.view}.frame(maxWidth:.infinity,alignment:.leading).background(target==row.id ? Color(rgb:model.preferences.accent).opacity(0.16):Color.clear).clipShape(RoundedRectangle(cornerRadius:8)).id(row.id)
                             }
                         }
                     }.padding(.vertical,8)
@@ -153,7 +156,8 @@ struct SettingsView:View {
                     }else{proxy.scrollTo("settings-top",anchor:.top)}
                 }
             }
-        }.padding(12)
+        }.padding(.horizontal,16)
+        .task{if model.settingsSwipeTarget{category="sorting";query="";target="up";scrollRequest=UUID();model.settingsSwipeTarget=false}}
         .contentShape(Rectangle())
         .onPreferenceChange(SearchFrameKey.self){searchFrame=$0}
         .simultaneousGesture(SpatialTapGesture(coordinateSpace:.global).onEnded{value in
@@ -307,12 +311,10 @@ private struct LabeledChoice<Value:Hashable>:View{
     let values:[Value]
     let label:(Value)->String
     var body:some View{
-        VStack(alignment:.leading,spacing:5){
-            Text(title).font(.subheadline)
-            Picker(title,selection:$selection){ForEach(values,id:\.self){value in Text(label(value)).tag(value)}}
-                .pickerStyle(.menu).labelsHidden().accessibilityLabel(title)
-                .frame(maxWidth:.infinity,alignment:.leading)
-                .padding(.vertical,4).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
+        HStack(spacing:12){
+            Text(title).font(.subheadline);Spacer(minLength:4)
+            Menu{ForEach(values,id:\.self){value in Button{selection=value}label:{if selection==value{Label(label(value),systemImage:"checkmark")}else{Text(label(value))}}}}label:{HStack(spacing:6){Text(label(selection));Image(systemName:"chevron.down").font(.caption)}.padding(9).frame(minHeight:44).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:9))}
+                .accessibilityLabel(title).accessibilityValue(label(selection))
         }
     }
 }

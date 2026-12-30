@@ -102,16 +102,18 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r"secrets\.(ANDROID_\w+)", ci)),
                          {"ANDROID_KEYSTORE_BASE64","ANDROID_KEYSTORE_PASSWORD","ANDROID_KEY_ALIAS","ANDROID_KEY_PASSWORD"})
         self.assertIn("--ks-type PKCS12", ci)
-        self.assertIn("retention-days: 1", ci)
-        self.assertIn("Verified source tree differs from master", release)
-        self.assertIn("Artifact revision mismatch", release)
-        self.assertIn("refusing replacement", release)
+        self.assertIn("retention-days: 7", ci)
+        promotion=(ROOT/"scripts/promote_release.py").read_text()
+        verification=(ROOT/"scripts/verify_publication.py").read_text()
+        self.assertIn("Verified source tree differs from master", promotion)
+        self.assertIn("Artifact revision mismatch", promotion)
+        self.assertIn("refusing replacement", promotion)
         self.assertNotIn("assembleRelease", release)
         self.assertNotIn("xcodebuild build", release)
-        self.assertIn("gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir published", release)
+        self.assertIn("Published checksum mismatch", verification)
         self.assertIn("needs: [promote, verify-publication]", release)
         self.assertIn("Branch changed; refusing to delete unverified work", release)
-        self.assertIn("Expected a stable public release", release)
+        self.assertIn("Expected a stable public release", verification)
 
     def test_shared_fixture_is_well_formed(self):
         fixture = json.loads((ROOT / "shared/test-fixtures/catalog-contract.json").read_text())
@@ -124,7 +126,7 @@ class ContractTests(unittest.TestCase):
         ios=(ROOT / "ios/SwipeMyMedia/UI/SettingsView.swift").read_text(encoding="utf-8")
         android=(ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/ui/Settings.kt").read_text(encoding="utf-8")
         self.assertIn("Text(title).font",ios)
-        self.assertIn("Picker(title,selection:",ios)
+        self.assertIn("LabeledChoice",ios)
         for key in ("LockedLanguage","FormatChoice","NavigationChoices","ReminderTime"):
             self.assertGreaterEqual(ios.count(key+"("),2,key)
             self.assertGreaterEqual(android.count(key+"("),2,key)
@@ -149,10 +151,10 @@ class ContractTests(unittest.TestCase):
         root=(ROOT / "ios/SwipeMyMedia/UI/SwipeRoot.swift").read_text(encoding="utf-8")
         self.assertNotIn(".popover(isPresented: $overflow",root)
         self.assertIn("SwipeFeedback(action:mapped(translation)",root)
-        self.assertIn("0xB3261E",root)
+        self.assertIn(".tint(.red)",root)
         kotlin=(ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/ui/SwipeApp.kt").read_text(encoding="utf-8")
-        self.assertIn("SwipeFeedback(action,c.prefs.swipeActionLabels",kotlin)
-        self.assertIn("0xffb3261e",kotlin.lower())
+        self.assertIn("Modifier.align(Alignment.Center)",kotlin)
+        self.assertIn("MaterialTheme.colorScheme.error",kotlin)
 
     def test_issue6_android_date_schema_migration_preserves_rows(self):
         import sqlite3

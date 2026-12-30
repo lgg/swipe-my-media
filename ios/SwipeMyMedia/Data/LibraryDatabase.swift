@@ -165,12 +165,20 @@ final class LibraryDatabase {
         }
     }
     func trackedIDs()throws->Set<String>{try queue.read{db in Set(try String.fetchAll(db,sql:"SELECT id FROM assets WHERE present=1 OR decision='pending'"))}}
-    func reconcileMissing(_ missing:Set<String>,hidden:Set<String>,fullAccess:Bool)throws{
+    @discardableResult func reconcileMissing(_ missing:Set<String>,hidden:Set<String>,fullAccess:Bool)throws->Int{
         try queue.write{db in
+            var changed=0
             for id in missing{
-                if !fullAccess||hidden.contains(id){try db.execute(sql:"UPDATE assets SET present=0 WHERE id=?",arguments:[id])}
-                else{try db.execute(sql:"UPDATE assets SET present=0, decision='unsorted',trashPrior=NULL WHERE id=?",arguments:[id]);try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[id]);try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[id])}
+                guard let old=try AssetRow.fetchOne(db,key:id) else{continue}
+                if !fullAccess||hidden.contains(id){
+                    if old.present{try db.execute(sql:"UPDATE assets SET present=0 WHERE id=?",arguments:[id]);changed+=1}
+                }else if old.present||old.decision != Decision.unsorted.rawValue||old.trashPrior != nil{
+                    try db.execute(sql:"UPDATE assets SET present=0, decision='unsorted',trashPrior=NULL WHERE id=?",arguments:[id])
+                    try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[id])
+                    try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[id]);changed+=1
+                }
             }
+            return changed
         }
     }
 
@@ -242,6 +250,19 @@ final class LibraryDatabase {
             row.trashPrior = nil
             try row.save(db)
             try db.execute(sql:"UPDATE history SET invalidated=1 WHERE id=(SELECT id FROM history WHERE assetId=? AND action='trash' AND undone=0 AND invalidated=0 ORDER BY id DESC LIMIT 1)",arguments:[id])
+        }
+    }
+
+    // Queue return is not Undo: a previously sorted item becomes unsorted.
+    func returnQueued(_ ids:Set<String>) throws {
+        try queue.write { db in
+            for id in ids {
+                try db.execute(sql:"UPDATE assets SET decision='unsorted',trashPrior=NULL WHERE id=? AND decision='pending' AND confirmedTrash=0",arguments:[id])
+                if db.changesCount>0{
+                    try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[id])
+                    try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[id])
+                }
+            }
         }
     }
 
