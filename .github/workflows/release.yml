@@ -134,21 +134,3 @@ jobs:
             gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/heads/$branch"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
- -or $target.sha -notmatch '^[a-f0-9]{40} { throw 'Invalid verification branch' }
-            $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/heads/$branch" | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $match = @($refs | Where-Object { $_.ref -eq "refs/heads/$branch" })
-            if ($match.Count -eq 0) { continue }
-            if ($match[0].object.sha -ne $target.sha) { throw 'Branch changed; refusing to delete unverified work' }
-            gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/heads/$branch"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-) { throw 'Invalid verification branch' }
-            $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/heads/$branch" | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $match = @($refs | Where-Object { $_.ref -eq "refs/heads/$branch" })
-            if ($match.Count -eq 0) { continue }
-            if ($match[0].object.sha -ne $target.sha) { throw 'Branch changed; refusing to delete unverified work' }
-            gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/heads/$branch"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
