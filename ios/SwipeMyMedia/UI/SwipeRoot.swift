@@ -309,7 +309,17 @@ private func usefulVideoThumbnail(_ image:UIImage)->Bool{
         guard let context=CGContext(data:raw.baseAddress,width:8,height:8,bitsPerComponent:8,bytesPerRow:32,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{return false}
         context.draw(cg,in:CGRect(x:0,y:0,width:8,height:8));return true
     }
-    return drawn && stride(from:0,to:pixels.count,by:4).contains{Int(pixels[$0])+Int(pixels[$0+1])+Int(pixels[$0+2])>36}
+    guard drawn else{return false}
+    var offset:Int=0
+    while offset+2<pixels.count{
+        let red:Int=Int(pixels[offset])
+        let green:Int=Int(pixels[offset+1])
+        let blue:Int=Int(pixels[offset+2])
+        let brightness:Int=red+green+blue
+        if brightness>36{return true}
+        offset+=4
+    }
+    return false
 }
 struct PhotoThumbnail:View{
     let id:String;let library:PhotoLibrary
