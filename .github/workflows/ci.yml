@@ -101,7 +101,7 @@ jobs:
             $releases = gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $allReleases = @(foreach ($page in $releases) { foreach ($release in $page) { $release } })
-            $previous = @($allReleases | Where-Object { !$_.draft -and !$_.prerelease -and $_.tag_name -match '^v\d+\.\d+\.\d+ 'SwipeMyMedia-android.apk' } | Sort-Object published_at -Descending)
+            $previous = @($allReleases | Where-Object { !$_.draft -and !$_.prerelease -and $_.tag_name -match '^v\d+\.\d+\.\d+$' -and $_.assets.name -contains 'SwipeMyMedia-android.apk' } | Sort-Object published_at -Descending)
             if ($previous.Count -gt 0) {
               $priorDir=Join-Path $env:RUNNER_TEMP 'previous-release'
               New-Item -ItemType Directory -Force $priorDir | Out-Null
@@ -111,106 +111,6 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $priorHash = (Get-FileHash "$priorDir\SwipeMyMedia-android.apk" -Algorithm SHA256).Hash.ToLowerInvariant()
               if ((Get-Content "$priorDir\SHA256SUMS.txt") -notcontains "$priorHash  SwipeMyMedia-android.apk") { throw 'Prior APK checksum does not match' }
-              $priorCert = & "$tools\apksigner.bat" verify --print-certs "$priorDir\SwipeMyMedia-android.apk"
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              $priorDigest=($priorCert | Select-String 'Signer #1 certificate SHA-256 digest: (.*)').Matches[0].Groups[1].Value.Trim().Replace(':','').ToLowerInvariant()
-              if ($actual -ne $priorDigest) { throw 'Signing certificate continuity check failed' }
-            }
-            $actual | Set-Content artifacts/android-cert-sha256.txt
-            $badging = & "$tools\aapt.exe" dump badging artifacts\SwipeMyMedia-android.apk
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $version = (Select-String -Path android/app/build.gradle.kts -Pattern 'versionName = "([^"]+)"').Matches[0].Groups[1].Value
-            $build = (Select-String -Path android/app/build.gradle.kts -Pattern 'versionCode = (\d+)').Matches[0].Groups[1].Value
-            if (-not ($badging -match "package: name='io.github.lgg.swipemymedia' versionCode='$build' versionName='$version'") -or -not ($badging -match "sdkVersion:'30'")) { throw 'APK identity or version mismatch' }
-            Remove-Item artifacts\aligned.apk
-            (Get-FileHash artifacts/SwipeMyMedia-android.apk -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content artifacts/android-hash.txt
-            "$version" | Set-Content artifacts/android-version.txt
-            "$build" | Set-Content artifacts/android-build.txt
-            git rev-parse HEAD | Set-Content artifacts\android-sha.txt
-            git rev-parse 'HEAD^{tree}' | Set-Content artifacts\android-tree.txt
-            $env:GITHUB_RUN_ATTEMPT | Set-Content artifacts/android-attempt.txt
-          } finally {
-            Remove-Item -Force $key -ErrorAction SilentlyContinue
-          }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-verified
-          path: artifacts/
-          overwrite: true
-          retention-days: 7
-          if-no-files-found: error
-  ios:
-    needs: plan
-    if: needs.plan.outputs.ios == 'true'
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-      - name: Select Xcode
-        run: |
-          set -euo pipefail
-          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
-          xcodebuild -version | grep 'Xcode 26.3'
-          xcrun --sdk iphoneos --show-sdk-version
-      - name: Generate project
-        working-directory: ios
-        run: |
-          set -euo pipefail
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen generate
-          xcodebuild -resolvePackageDependencies -project SwipeMyMedia.xcodeproj -scheme SwipeMyMedia
-      - name: Native tests
-        working-directory: ios
-        run: |
-          set -euo pipefail
-          SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime,devices in json.load(sys.stdin)["devices"].items() if "iOS-26" in runtime for d in devices if d["name"].startswith("iPhone")))')
-          xcodebuild test -project SwipeMyMedia.xcodeproj -scheme SwipeMyMedia -destination "id=$SIM" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
-      - name: Build unsigned application
-        working-directory: ios
-        run: |
-          set -euo pipefail
-          xcodebuild build -project SwipeMyMedia.xcodeproj -scheme SwipeMyMedia -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
-          mkdir -p "$RUNNER_TEMP/ipa/Payload" ../artifacts
-          cp -R "$RUNNER_TEMP/derived/Build/Products/Release-iphoneos/SwipeMyMedia.app" "$RUNNER_TEMP/ipa/Payload/"
-          cd "$RUNNER_TEMP/ipa"
-          zip -qr "${GITHUB_WORKSPACE}/artifacts/SwipeMyMedia-ios.ipa" Payload
-          cd "$GITHUB_WORKSPACE"
-          shasum -a 256 artifacts/SwipeMyMedia-ios.ipa | cut -d' ' -f1 > artifacts/ios-hash.txt
-          git rev-parse HEAD > artifacts/ios-sha.txt
-          git rev-parse 'HEAD^{tree}' > artifacts/ios-tree.txt
-          printf '%s\n' "$GITHUB_RUN_ATTEMPT" > artifacts/ios-attempt.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-verified
-          path: artifacts/
-          overwrite: true
-          retention-days: 7
-          if-no-files-found: error
-  shared:
-    needs: plan
-    if: needs.plan.outputs.shared == 'true'
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Shared contract and metadata tests
-        run: python -m unittest discover -s scripts/tests -v
-
-  website:
-    needs: plan
-    if: needs.plan.outputs.website == 'true'
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-      - name: Installer deep-link behavior
-        run: node scripts/tests/test_install.js
- -and $_.assets.name -contains 'SwipeMyMedia-android.apk' } | Sort-Object published_at -Descending)
-            if ($previous.Count -gt 0) {
-              $priorDir=Join-Path $env:RUNNER_TEMP 'previous-release'
-              New-Item -ItemType Directory -Force $priorDir | Out-Null
-              gh release download $previous[0].tag_name --repo $env:GITHUB_REPOSITORY --dir $priorDir --pattern SwipeMyMedia-android.apk
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $priorCert = & "$tools\apksigner.bat" verify --print-certs "$priorDir\SwipeMyMedia-android.apk"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $priorDigest=($priorCert | Select-String 'Signer #1 certificate SHA-256 digest: (.*)').Matches[0].Groups[1].Value.Trim().Replace(':','').ToLowerInvariant()
