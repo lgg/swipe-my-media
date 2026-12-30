@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 from verification_provenance import paged, trusted_run, load_plan, expansion, attempts_for, latest_jobs, select_reuse
 from component_inputs import JOBS, fingerprints_at, affected, path_jobs
+from release_scope import changed_paths, require_scope
 
 COMPONENTS = {"android", "ios", "website"}
 VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
@@ -56,6 +57,7 @@ def plan():
     before = {p: version_at(base,p) for p in ("android","ios")}
     after = {p: version_at(sha,p) for p in ("android","ios")}
     publish,_=resolve(intent,[],before,after)
+    require_scope(intent,changed_paths(base,sha))
     current=fingerprints_at(sha)
     changed=affected(fingerprints_at(base),current)
     checks=sorted(set(publish)|(changed&COMPONENTS))

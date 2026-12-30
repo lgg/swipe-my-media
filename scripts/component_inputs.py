@@ -14,7 +14,7 @@ COMPONENTS={"android","ios","website"}
 JOBS=COMPONENTS|{"shared"}
 WORKFLOW=".github/workflows/ci.yml"
 WEBSITE_FILES={"README.md","docs/INSTALLERS.md","scripts/tests/test_install.js","scripts/generate_release_metadata.py"}
-NONBUILD_ROOT={"CHANGELOG.md","release-intent.json","AGENTS.md"}
+NONBUILD_ROOT={"CHANGELOG.md","release-intent.json","release-recovery.json","AGENTS.md"}
 
 def path_jobs(path):
     if path.startswith("android/"):return {"android","shared"}
