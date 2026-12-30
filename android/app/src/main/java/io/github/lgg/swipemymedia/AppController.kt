@@ -45,13 +45,15 @@ class AppController(application: Application,private val savedState:SavedStateHa
     var adequateAccess by mutableStateOf(false); private set
     private var hasAccess by mutableStateOf(false)
     private var accessGeneration=0L
+    private var permissions=MediaPermissionSnapshot()
     var mediaAccessState by mutableStateOf(MediaAccessState.NONE); private set
-    fun setAccess(available:Boolean,full:Boolean,fullLibrary:Boolean=full):Boolean{
-        mediaAccessState=MediaAccessState.from(available,fullLibrary)
-        if(hasAccess==available && adequateAccess==full)return false
-        hasAccess=available;adequateAccess=full;accessGeneration++
-        scanComplete=false
-        if(available){observe();refresh()}else{scan?.cancel();refreshGate.clear();stopObserving()}
+    fun setAccess(snapshot:MediaPermissionSnapshot):Boolean{
+        val adequate=snapshot.adequate(prefs.includeVideos)
+        if(permissions==snapshot && adequateAccess==adequate)return false
+        permissions=snapshot;mediaAccessState=snapshot.state
+        hasAccess=snapshot.available;adequateAccess=adequate;accessGeneration++
+        scanComplete=false;scan?.cancel()
+        if(hasAccess){observe();refresh()}else{refreshGate.clear();stopObserving()}
         return true
     }
     var indexed by mutableIntStateOf(0); private set
@@ -146,7 +148,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
     fun refresh() {
         if(!refreshGate.request(hasAccess,busy||scan!=null))return
         val generation=accessGeneration
-        val full=adequateAccess
+        val permissionSnapshot=permissions
         val source=currentSource
         scan=viewModelScope.launch(start=CoroutineStart.LAZY) {
             syncing=true;scanComplete=false;indexed=0;discovered=0;indexDone=false
@@ -166,7 +168,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
                     ensureActive()
                     if(generation!=accessGeneration)return@launch
                     val old=previous.getValue(id)
-                    if(full&&adequateAccess&&library.volumeAvailable(old.id.substringBefore(':'))){
+                    if(permissionSnapshot.canVerifyMissing(Kind.entries.firstOrNull{it.name==old.kind})&&library.volumeAvailable(old.id.substringBefore(':'))){
                         val observed=library.observeAsset(old)
                         if(generation!=accessGeneration)return@launch
                         state.reconcileMissing(id,observed.exists,observed.trashed,observed.path,observed.hidden,true)

@@ -9,7 +9,7 @@ import SwiftUI
             SwipeRoot(model:model)
                 .preferredColorScheme(model.preferences.theme == .system ? nil : (model.preferences.theme == .amoled ? .dark : .light))
                 .onAppear{model.observe();model.refresh()}
-                .onChange(of:phase){newPhase in if newPhase == .active{model.observe();model.refresh()}}
+                .onChange(of:phase){newPhase in if newPhase == .active{model.observe();model.refresh(reconcileLimited:true)}}
         }
     }
 }

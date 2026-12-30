@@ -41,6 +41,18 @@ class ContractTests(unittest.TestCase):
             keys = re.findall(r'\bL\("([^"\\]+)"\)', file.read_text(encoding="utf-8"))
             self.assertFalse(set(keys).difference(swift_keys), file)
 
+    def test_settings_search_aliases_and_durable_drop(self):
+        android = ROOT / "android/app/src/main"
+        keywords = {n.attrib["name"]: n.text for n in ET.parse(android / "res/values/settings_keywords.xml").getroot()}
+        ios = ROOT / "ios/SwipeMyMedia"
+        swift = (ios / "en.lproj/Localizable.strings").read_text(encoding="utf-8")
+        for key, phrase in (("keywords_access", "App permissions"), ("keywords_navigation", "Enabled navigation items"), ("keywords_navigation", "Disabled navigation items")):
+            self.assertIn(phrase, keywords[key])
+            self.assertRegex(swift, rf'"{key}"\s*=\s*"[^"]*{phrase}')
+        self.assertIn("NavigationOrder.committed", (ios / "UI/SettingsView.swift").read_text())
+        self.assertIn("NavigationOrder.committed", (android / "java/io/github/lgg/swipemymedia/ui/Settings.kt").read_text())
+        self.assertIn("permissionSnapshot.canVerifyMissing", (android / "java/io/github/lgg/swipemymedia/AppController.kt").read_text())
+
     def test_approved_icon_format(self):
         master = ROOT / "shared/assets/app-icon.png"
         appicon = ROOT / "ios/SwipeMyMedia/Assets.xcassets/AppIcon.appiconset/app-icon.png"

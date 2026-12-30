@@ -156,6 +156,24 @@ class LibraryStateTest {
         assertEquals(Decision.PENDING.name,state.dao.asset(original.id)?.decision)
         assertFalse(state.dao.latestHistory()!!.invalidated)
     }
+    @Test fun missingVideoWithoutVideoPermissionPreservesPendingAndUndo()=runBlocking{
+        val video=row().copy(kind=Kind.VIDEO.name,name="video.mp4",mime="video/mp4")
+        state.reconcile(listOf(video))
+        state.commit(video.id,Action.TRASH,"session")
+        val photoOnly=MediaPermissionSnapshot(images=true)
+        assertTrue(photoOnly.adequate(false))
+        state.reconcileMissing(video.id,false,false,null,false,photoOnly.canVerifyMissing(Kind.VIDEO))
+        assertEquals(Decision.PENDING.name,state.dao.asset(video.id)?.decision)
+        assertFalse(requireNotNull(state.dao.asset(video.id)).present)
+        assertFalse(requireNotNull(state.dao.latestHistory()).invalidated)
+        state.reconcile(listOf(video))
+        assertTrue(requireNotNull(state.dao.asset(video.id)).present)
+        assertEquals(Decision.PENDING.name,state.dao.asset(video.id)?.decision)
+        val full=MediaPermissionSnapshot(images=true,videos=true)
+        state.reconcileMissing(video.id,false,false,null,false,full.canVerifyMissing(Kind.VIDEO))
+        assertEquals(Decision.UNSORTED.name,state.dao.asset(video.id)?.decision)
+        assertNull(state.dao.latestHistory())
+    }
     @Test fun dateRepairPreservesStateAndHistory()=runBlocking{
         val old=row().copy(created=null)
         state.reconcile(listOf(old))

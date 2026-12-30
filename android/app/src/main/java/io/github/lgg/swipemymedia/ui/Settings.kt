@@ -84,6 +84,8 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     var category by remember{mutableIntStateOf(R.string.general)}
     var search by remember{mutableStateOf("")}
     var target by remember{mutableStateOf<Int?>(null)}
+    var scrollRequest by remember{mutableIntStateOf(0)}
+    fun changeSearch(value:String){search=value;target=null;scrollRequest++}
     val listState=rememberLazyListState()
     val focusManager=LocalFocusManager.current
     val keyboard=LocalSoftwareKeyboardController.current
@@ -190,31 +192,41 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                 }
             }
         }){
-        OutlinedTextField(search,{search=it},placeholder={Text(stringResource(R.string.search_settings))},
+        OutlinedTextField(search,{changeSearch(it)},placeholder={Text(stringResource(R.string.search_settings))},
             modifier=Modifier.fillMaxWidth().onGloballyPositioned{searchBounds=it.boundsInRoot()}.onFocusChanged{searchFocused=it.isFocused},
             singleLine=true,shape=RoundedCornerShape(12.dp),
             colors=OutlinedTextFieldDefaults.colors(
                 focusedContainerColor=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=0.38f),
                 unfocusedContainerColor=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=0.38f)),
             leadingIcon={AppIcon(Mark.SEARCH,stringResource(R.string.search_settings),color=MaterialTheme.colorScheme.onSurfaceVariant)},
-            trailingIcon={if(search.isNotEmpty())IconButton({search=""}){AppIcon(Mark.CLOSE,stringResource(R.string.clear_search))}},
+            trailingIcon={if(search.isNotEmpty())IconButton({changeSearch("")}){AppIcon(Mark.CLOSE,stringResource(R.string.clear_search))}},
             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
             keyboardActions=KeyboardActions(onSearch={dismissSearch()}))
         Spacer(Modifier.height(8.dp))
-        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(categories){id->FilterChip(selected=category==id,onClick={dismissSearch();category=id;search=""},label={Text(stringResource(id))})}}
+        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(categories){id->FilterChip(selected=category==id,onClick={dismissSearch();category=id;changeSearch("")},label={Text(stringResource(id))})}}
         val visible=settings.filter{it.group==category}
+        fun title(row:Setting)=context.getString(if(row.id==R.string.access)R.string.app_permissions else row.id)
         fun matches(row:Setting):Boolean{
             val entry=context.resources.getResourceEntryName(row.id)
             val res=context.resources.getIdentifier("keywords_"+entry,"string",context.packageName)
             val keywords=if(res!=0)context.getString(res)else ""
             fun normal(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").lowercase(java.util.Locale.getDefault())
-            val haystack=normal(context.getString(row.id)+" "+context.getString(row.group)+" "+keywords)
+            val haystack=normal(title(row)+" "+context.getString(row.id)+" "+context.getString(row.group)+" "+keywords)
             return normal(search.trim()).split(Regex("\\s+")).all{haystack.contains(it)}
         }
-        LaunchedEffect(target,category){val index=visible.indexOfFirst{it.id==target};if(index>=0){listState.animateScrollToItem(index);kotlinx.coroutines.delay(1800);target=null}}
+        LaunchedEffect(scrollRequest){
+            val id=target
+            val index=visible.indexOfFirst{it.id==id}
+            if(index>=0){listState.animateScrollToItem(index);delay(1800);if(target==id)target=null}
+            else listState.scrollToItem(0)
+        }
         LazyColumn(state=listState,modifier=Modifier.fillMaxSize().onGloballyPositioned{viewport=it.boundsInRoot()},verticalArrangement=Arrangement.spacedBy(8.dp)){
-            if(search.isNotBlank())items(settings.filter(::matches),key={it.id}){row->
-                TextButton({dismissSearch();category=row.group;target=row.id;search=""}){Column{Text(context.getString(row.id));Text(context.getString(row.group),style=MaterialTheme.typography.bodySmall)}}
+            if(search.isNotBlank()){
+                val results=settings.filter(::matches)
+                if(results.isEmpty())item{Text(stringResource(R.string.no_settings_results),color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(8.dp))}
+                items(results,key={it.id}){row->
+                    TextButton({dismissSearch();category=row.group;target=row.id;search="";scrollRequest++}){Column{Text(title(row));Text(context.getString(row.group),style=MaterialTheme.typography.bodySmall)}}
+                }
             }else items(visible,key={it.id}){row->
                 Box(Modifier.fillMaxWidth().background(if(target==row.id)MaterialTheme.colorScheme.primary.copy(alpha=0.15f)else Color.Transparent)){row.item()}
             }
@@ -230,6 +242,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     if(confirmSorting)AlertDialog(onDismissRequest={confirmSorting=false},text={Text(stringResource(R.string.sorting_reset_prompt))},confirmButton={TextButton({confirmSorting=false;c.resetSorting(c.media.map{it.id}.toSet())}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmSorting=false}){Text(stringResource(R.string.cancel))}})
     if(confirmReset)AlertDialog(onDismissRequest={confirmReset=false},text={Text(stringResource(R.string.settings_reset_prompt))},confirmButton={TextButton({c.settings{Preferences(onboarded=true)};confirmReset=false}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmReset=false}){Text(stringResource(R.string.cancel))}})
 }
+@OptIn(ExperimentalLayoutApi::class)
 @Composable fun Wizard(c:AppController,requestAccess:()->Unit,chooseDirectory:()->Unit,finish:()->Unit){
     var customize by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
     var step by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
@@ -302,7 +315,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(4.dp)){
                 TextButton({if(step>0)step-- else customize=false}){Text(stringResource(R.string.back))}
                 TextButton({if(step==7)finish()else step++}){Text(stringResource(R.string.skip))}
                 Button({if(step==7)finish()else step++}){Text(stringResource(if(step==7)R.string.finish_setup else R.string.continue_label))}
@@ -365,7 +378,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     val view=LocalView.current
     val density=LocalDensity.current
     val rowHeight=(52*maxOf(1f,density.fontScale)).dp
-    val stride=with(density){(rowHeight+6.dp).toPx()}
+    val stride=with(density){(rowHeight.roundToPx()+6.dp.roundToPx()).toFloat()}
     val rowHeightPx=with(density){rowHeight.toPx()}
     val edge=with(density){48.dp.toPx()}
     val viewportState by rememberUpdatedState(viewport)
@@ -375,7 +388,6 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     var draft by remember{mutableStateOf<List<Section>>(emptyList())}
     var dragged by remember{mutableStateOf<Section?>(null)}
     var settling by remember{mutableStateOf(false)}
-    var commit by remember{mutableStateOf(false)}
     var fingerY by remember{mutableFloatStateOf(0f)}
     var grabY by remember{mutableFloatStateOf(0f)}
     var listTop by remember{mutableFloatStateOf(0f)}
@@ -397,12 +409,13 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         c.settings{it.moveSection(section,target)}
         return true
     }
+    fun boundedOffset(section:Section):Float=(fingerY-listTop-grabY).coerceIn(0f,maxOf(0,original.size-1)*stride)-original.indexOf(section)*stride
     fun updateTarget(){
         val section=dragged?:return
         if(settling)return
         val from=draft.indexOf(section)
         if(from<0 || draft.isEmpty())return
-        val target=NavigationOrder.slot(fingerY-listTop-grabY,stride,draft.size)
+        val target=NavigationOrder.targetSlot(fingerY-listTop-grabY,stride,draft.size,from)
         if(from!=target){
             draft=NavigationOrder.moving(draft,section,target)
             tick()
@@ -411,30 +424,33 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     fun finish(save:Boolean){
         val section=dragged?:return
         if(settling)return
-        settleOffset=fingerY-listTop-grabY-original.indexOf(section)*stride
-        commit=save
-        if(!save)draft=original
+        settleOffset=boundedOffset(section)
         settling=true
+        val expected=original
+        NavigationOrder.committed(expected,draft,c.prefs.sections,save)?.let{order->
+            c.settings{if(it.sections==expected)it.copy(sections=order)else it}
+        }
+        val actual=c.prefs.sections
+        if(actual.toSet()!=expected.toSet()){
+            original=emptyList();draft=emptyList();dragged=null;settling=false;generation++
+        }else draft=actual
     }
     LaunchedEffect(settling){
         if(!settling)return@LaunchedEffect
         val section=dragged?:return@LaunchedEffect
         val end=(draft.indexOf(section)-original.indexOf(section))*stride
         animate(initialValue=settleOffset,targetValue=end,animationSpec=tween(200)){value,_->settleOffset=value}
-        if(commit && draft.toSet()==c.prefs.sections.toSet() && draft!=c.prefs.sections){
-            val order=draft
-            c.settings{it.copy(sections=order)}
-        }
         original=emptyList();draft=emptyList();dragged=null;settling=false;generation++
     }
     LaunchedEffect(dragged,settling){
         if(dragged==null || settling)return@LaunchedEffect
         while(dragged!=null && !settling){
             val bounds=viewportState
+            val effectiveEdge=minOf(edge,bounds.height/3f)
             val speed=when{
                 bounds.height<=0f->0f
-                fingerY<bounds.top+edge->-minOf(edge/4f,(bounds.top+edge-fingerY)/4f)
-                fingerY>bounds.bottom-edge->minOf(edge/4f,(fingerY-bounds.bottom+edge)/4f)
+                fingerY<bounds.top+effectiveEdge->-minOf(edge/4f,(bounds.top+effectiveEdge-fingerY)/4f)
+                fingerY>bounds.bottom-effectiveEdge->minOf(edge/4f,(fingerY-bounds.bottom+effectiveEdge)/4f)
                 else->0f
             }
             if(speed!=0f)scroll.scrollBy(speed)
@@ -457,7 +473,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                     Row(Modifier.fillMaxWidth().height(rowHeight)
                         .zIndex(if(active)2f else 0f)
                         .graphicsLayer{
-                            translationY=if(active){if(settling)settleOffset else fingerY-listTop-grabY-index*stride}else animated
+                            translationY=if(active){if(settling)settleOffset else boundedOffset(section)}else animated
                         }
                         .shadow(if(active)5.dp else 0.dp,RoundedCornerShape(10.dp))
                         .background(liftColor,RoundedCornerShape(10.dp))
@@ -466,7 +482,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                             if(index>0)add(CustomAccessibilityAction(up){move(section,-1)})
                             if(index<source.lastIndex)add(CustomAccessibilityAction(down){move(section,1)})
                         }},verticalAlignment=Alignment.CenterVertically){
-                        Box(Modifier.width(48.dp).fillMaxHeight().pointerInput(section,sections,stride){
+                        Box(Modifier.width(48.dp).fillMaxHeight().pointerInput(section,stride,generation){
                             detectVerticalDragGestures(
                                 onDragStart={start->
                                     if(!settling&&dragged==null){
@@ -487,7 +503,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                                 }
                             }
                         },contentAlignment=Alignment.Center){AppIcon(Mark.REORDER,reorder)}
-                        Checkbox(true,{enabled->if(dragged==null&&!settling)c.settings{it.setSection(section,enabled)}},enabled=section!=Section.HOME)
+                        Checkbox(true,{enabled->if(dragged==null&&!settling)c.settings{it.setSection(section,enabled)}},enabled=section!=Section.HOME&&dragged==null&&!settling)
                         Text(stringResource(section.label()),Modifier.weight(1f))
                     }
                 }}
@@ -497,7 +513,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         if(disabled.isNotEmpty()){
             Text(stringResource(R.string.navigation_disabled),style=MaterialTheme.typography.titleSmall,modifier=Modifier.padding(top=8.dp))
             disabled.forEach{section->Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                Checkbox(false,{enabled->if(dragged==null&&!settling)c.settings{it.setSection(section,enabled)}})
+                Checkbox(false,{enabled->if(dragged==null&&!settling)c.settings{it.setSection(section,enabled)}},enabled=dragged==null&&!settling)
                 Text(stringResource(section.label()),Modifier.weight(1f))
             }}
         }

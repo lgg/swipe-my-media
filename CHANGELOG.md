@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+- Preserve Android sorting history, pending deletion decisions and queues when access to a media type is revoked; distinguish full-library access from the current sorting filter.
+- Refresh selected media on return from iOS Settings, and route media access actions according to the current authorization.
+- Persist completed navigation drops before the settling animation; cancel unfinished or stale drops, smooth midpoint transitions and keep the lifted row within its list.
+- Improve settings search aliases, focus dismissal, empty results and scrolling to selected settings.
+- Let wizard actions wrap on narrow screens with larger accessibility text.
+
 ## 1.0.3
 
 - Polish media permission controls on both platforms: show a clear success state for full access, distinguish limited access, and update after system Settings.

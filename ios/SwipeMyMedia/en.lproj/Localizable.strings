@@ -317,3 +317,7 @@
 "access_denied" = "Media access is not granted.";
 "access_restricted" = "Media access is restricted by system settings.";
 "clear_search" = "Clear search";
+
+"keywords_access" = "App permissions media access full limited permission grant photos videos settings";
+"keywords_navigation" = "Enabled navigation items Disabled navigation items tabs order reorder drag move navigation sections";
+"no_settings_results" = "No matching settings";

@@ -176,11 +176,25 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             if reminderChanged{ReminderSchedule.configure(next)}
         }catch{problem=L("error_settings")}
     }
+    private var requestingAccess=false
+    func openAppSettings(){
+        if let url=URL(string:UIApplication.openSettingsURLString){UIApplication.shared.open(url)}
+    }
     func requestAccess() {
-        Task{
-            let result=await PhotoLibrary.requestAccess()
-            refresh()
-            if result != .authorized && result != .limited{problem=L("error_access")}
+        switch PhotoLibrary.authorization{
+        case .authorized:refresh()
+        case .limited,.denied:openAppSettings()
+        case .restricted:problem=L("access_restricted")
+        case .notDetermined:
+            guard !requestingAccess else{return}
+            requestingAccess=true
+            Task{
+                defer{requestingAccess=false}
+                let result=await PhotoLibrary.requestAccess()
+                refresh(reconcileLimited:true)
+                if result != .authorized && result != .limited{problem=L("error_access")}
+            }
+        @unknown default:openAppSettings()
         }
     }
     func observe(){
@@ -233,7 +247,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             try updateBatches();checkCompletion();updateAchievements()}
         catch{problem=L("error_state")}
     }
-    func refresh(){
+    func refresh(reconcileLimited:Bool=false){
         let authorization=PhotoLibrary.authorization
         if mediaAuthorization != authorization{mediaAuthorization=authorization}
         if authorization != lastAuthorization{
@@ -243,6 +257,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             if syncing{scanTask?.cancel()}
             observe()
         }
+        // A selected-library change may leave the authorization enum unchanged.
+        if reconcileLimited && authorization == .limited{scanComplete=false;photoBaseline=nil;refreshPlan.requireFull()}
         guard access,let store else{scanComplete=false;return}
         guard !busy,!syncing else{return}
         if photoBaseline==nil{refreshPlan.requireFull()}
