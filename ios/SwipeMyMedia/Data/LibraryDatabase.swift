@@ -232,12 +232,19 @@ final class LibraryDatabase {
                 if let undoData{try db.execute(sql:"UPDATE operations SET prior=? WHERE id=?",arguments:[undoData,nativeOperation.id])}
             }
     }
-    func commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:[String:Int64?])throws{
+    func commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:[String:Int64?],protectedGroups:[Set<String>]=[])throws{
         try queue.write{db in
             guard trash.isDisjoint(with:keep)else{throw StateError.invalidOperation}
             for id in trash.union(keep){
                 guard let expected=revisions[id],let row=try AssetRow.fetchOne(db,key:id),row.present,!row.confirmedTrash,row.revised==expected,row.decision != Decision.pending.rawValue else{throw StateError.staleHistory}
                 if keep.contains(id)&&row.decision != Decision.unsorted.rawValue{throw StateError.staleHistory}
+            }
+            for group in protectedGroups where !group.isDisjoint(with:trash){
+                var survives=false
+                for id in group.subtracting(trash){
+                    if let expected=revisions[id],let row=try AssetRow.fetchOne(db,key:id),row.present,!row.confirmedTrash,row.decision != Decision.pending.rawValue,row.revised==expected{survives=true;break}
+                }
+                guard survives else{throw StateError.staleHistory}
             }
             for id in keep{try commitInDB(db,id,action:.keep)}
             for id in trash{try commitInDB(db,id,action:.trash)}

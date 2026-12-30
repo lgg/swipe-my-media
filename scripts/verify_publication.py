@@ -13,6 +13,12 @@ def fetch(name):
     with urllib.request.urlopen(BASE+name,timeout=30) as response:
         return response.read()
 
+def needs_binary_verification(platform,selected,asset,row):
+    published_digest=asset.get("digest")
+    if published_digest and published_digest!="sha256:"+row["sha256"]:
+        raise ValueError("Published checksum mismatch")
+    return platform in selected or not published_digest
+
 def main():
     directory=Path("expected")
     expected=json.loads((directory/"pages/release.json").read_text())
@@ -35,12 +41,15 @@ def main():
     names={"android":"SwipeMyMedia-android.apk","ios":"SwipeMyMedia-ios.ipa"}
     for platform in ("android","ios"):
         row=platforms[platform]
-        data=json.loads(subprocess.check_output(["gh","release","view",row["tag"],"--repo",repo,"--json","isDraft,isPrerelease,assets,tagName"],text=True))
-        if data["isDraft"] or data["isPrerelease"] or not any(a["name"]==names[platform] and a["size"]==row["bytes"] for a in data["assets"]):
+        data=json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/releases/tags/{row['tag']}"],text=True))
+        asset=next((a for a in data["assets"] if a["name"]==names[platform] and a["size"]==row["bytes"] and a["browser_download_url"]==row["downloadURL"]),None)
+        if data["draft"] or data["prerelease"] or not asset:
             raise ValueError("Expected a stable public release")
+        download_binary=needs_binary_verification(platform,set(plan["publish"]),asset,row)
         dest=Path("verified-"+platform);dest.mkdir()
-        subprocess.run(["gh","release","download",row["tag"],"--repo",repo,"--dir",str(dest),"--pattern",names[platform],"--pattern","SHA256SUMS.txt"],check=True)
-        if digest(dest/names[platform])!=row["sha256"] or f'{row["sha256"]}  {names[platform]}' not in (dest/"SHA256SUMS.txt").read_text().splitlines():
+        patterns=["--pattern","SHA256SUMS.txt"]+(["--pattern",names[platform]] if download_binary else [])
+        subprocess.run(["gh","release","download",row["tag"],"--repo",repo,"--dir",str(dest),*patterns],check=True)
+        if (download_binary and digest(dest/names[platform])!=row["sha256"]) or f'{row["sha256"]}  {names[platform]}' not in (dest/"SHA256SUMS.txt").read_text().splitlines():
             raise ValueError("Published checksum mismatch")
     latest=json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/releases/latest"],text=True))
     if latest["tag_name"]!=platforms["android"]["tag"] or not any(a["name"]==names["android"] for a in latest["assets"]):

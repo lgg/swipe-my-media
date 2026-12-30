@@ -492,9 +492,9 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         do{let result=try await photos.createAlbum(title);albums=photos.albums();return result}
         catch{problem=L("error_native");return nil}
     }
-    func commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:[String:Int64?])->Bool{
+    func commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:[String:Int64?],protectedGroups:[Set<String>]=[])->Bool{
         guard let store,!busy else{return false}
-        do{try store.commitAnalysis(trash:trash,keep:keep,revisions:revisions);reload();return true}
+        do{try store.commitAnalysis(trash:trash,keep:keep,revisions:revisions,protectedGroups:protectedGroups);reload();return true}
         catch{problem=L("error_state");return false}
     }
     @Published var settingsSwipeTarget=false

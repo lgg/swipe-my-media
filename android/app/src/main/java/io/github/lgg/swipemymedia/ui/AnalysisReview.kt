@@ -37,6 +37,9 @@ import kotlinx.coroutines.launch
     var seriesIndex by remember{mutableIntStateOf(0)}
     var duel by remember{mutableStateOf<DuelState?>(null)}
     var confirm by remember{mutableStateOf(false)}
+    var warned by remember{mutableStateOf(false)}
+    var confirmedSelection by remember{mutableStateOf<Set<String>>(emptySet())}
+    fun losesAllCopies(ids:Set<String>)=AnalysisRules.losesAllCopies(exact,ids,known.values.filter{it.present&&it.decision!=Decision.PENDING.name&&it.revised==revisions[it.id]}.map{it.id}.toSet())
     var submitting by remember{mutableStateOf(false)}
     fun key(group:List<Candidate>):String{
         val value=group.joinToString("\u0000"){it.id+":"+revisions[it.id]}
@@ -96,7 +99,7 @@ import kotlinx.coroutines.launch
                         }
                     }
                     SelectionFooter(selectedRows){selected=emptySet()}
-                    Button({confirm=true},enabled=selectedRows.isNotEmpty()&&!submitting,modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.add_deletion_queue))}
+                    Button({confirmedSelection=selectedRows.map{it.id}.toSet();warned=losesAllCopies(confirmedSelection);confirm=true},enabled=selectedRows.isNotEmpty()&&!submitting,modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.add_deletion_queue))}
                     }
                 }
             }else if(seriesIndex>=series.size)Text(stringResource(R.string.no_groups))
@@ -128,11 +131,14 @@ import kotlinx.coroutines.launch
         }
     }
     preview?.let{id->known[id]?.let{row->FullscreenPreview(row,c){preview=null}}}
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(if(duplicates){if(AnalysisRules.losesAllCopies(exact,selected,known.values.filter{it.present&&it.decision!=Decision.PENDING.name&&it.revised==revisions[it.id]}.map{it.id}.toSet()))R.string.no_survivor else R.string.add_deletion_queue}else R.string.duel_confirm))},confirmButton={TextButton({
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(if(duplicates){if(warned)R.string.no_survivor else R.string.add_deletion_queue}else R.string.duel_confirm))},confirmButton={TextButton({
         confirm=false;submitting=true
         scope.launch{
             try{
-                if(duplicates){if(c.commitAnalysis(selected,emptySet(),revisions)){selected=emptySet();close()}}
+                if(duplicates){
+                    val groupsToProtect=if(warned)emptyList()else exact.map{group->group.items.map{it.id}.toSet()}
+                    if(c.commitAnalysis(confirmedSelection,emptySet(),revisions,groupsToProtect)){selected=emptySet();close()}
+                }
                 else{
                     val group=series[seriesIndex];val state=requireNotNull(duel)
                     val keep=group.map{it.id}.toSet()-state.selected-state.step.untouched

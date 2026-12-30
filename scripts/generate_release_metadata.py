@@ -25,7 +25,8 @@ def _platform(tag, key, artifact, build=None):
     return data
 
 def normalize(metadata):
-    if "android" in metadata and "ios" in metadata:
+    if "android" in metadata or "ios" in metadata:
+        if not {"android","ios"}<=metadata.keys():raise ValueError("Incomplete independent platform metadata")
         result={key:dict(metadata[key]) for key in ("android","ios")}
     else:
         tag=metadata["tag"]

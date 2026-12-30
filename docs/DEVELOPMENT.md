@@ -44,7 +44,7 @@ the exact source revision and promote verified artifacts without redundant build
 The production key is PKCS12 and is read from the four configured GitHub signing
 secrets. The pipeline verifies the APK certificate and, for subsequent releases,
 compares it with the previous published APK. Promotion accepts only a successful
-native verification run with the identical Git tree and never rebuilds it.
+verification plan with the identical final Git tree. Each published binary comes from an actually successful component job with an equivalent input fingerprint and independently validated original artifact provenance; promotion never rebuilds it.
 
 ## v1.0.2 regression scope (Issue #6)
 

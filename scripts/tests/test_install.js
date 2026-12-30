@@ -6,7 +6,7 @@ const vm=require("node:vm");
 const script=fs.readFileSync(path.join(__dirname,"../../pages/install.js"),"utf8");
 const html=fs.readFileSync(path.join(__dirname,"../../pages/index.html"),"utf8");
 const source="https://lgg.github.io/swipe-my-media/source.json";
-async function fixture(tag,userAgent="iPhone"){
+async function fixture(tag,userAgent="iPhone",hash=""){
     const elements=new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],{
         hidden:true,attributes:{},callbacks:{},setAttribute(name,value){this.attributes[name]=value;},addEventListener(name,fn){this.callbacks[name]=fn;}
     }]));
@@ -14,6 +14,7 @@ async function fixture(tag,userAgent="iPhone"){
     const context=vm.createContext({
         document:{getElementById:id=>elements.get(id),querySelectorAll:()=>[]},
         navigator:{userAgent,platform:"",maxTouchPoints:0},
+        location:{hash},
         fetch:async()=>({ok:true,json:async()=>typeof tag==="object"?tag:{tag}})
     });
     vm.runInContext(script,context);
@@ -50,6 +51,12 @@ async function fixture(tag,userAgent="iPhone"){
     assert.match(split.elements.get("apk").href,/v1\.1\.1\/SwipeMyMedia-android\.apk$/);
     assert.match(split.elements.get("ipa").href,/v1\.1\.2\/SwipeMyMedia-ios\.ipa$/);
     assert.match(split.elements.get("ioschecksums").href,/v1\.1\.2\/SHA256SUMS\.txt$/);
+    const fromReadme=await fixture({android:{tag:"v1.1.1"},ios:{tag:"v1.1.2"}},"Desktop","#ios");
+    assert.equal(fromReadme.elements.get("ios").hidden,false);
+    assert.match(fromReadme.elements.get("ipa").href,/v1\.1\.2\/SwipeMyMedia-ios\.ipa$/);
+    const incomplete=await fixture({tag:"v1.1.1",android:{tag:"v1.1.2"}});
+    assert.equal(incomplete.elements.get("ipa").hidden,true);
+    assert.equal(incomplete.elements.get("apk").hidden,true);
     const invalid=await fixture("v1.0.1-rc.1","Android");
     assert.equal(invalid.elements.get("more-installers").hidden,true);
     assert.equal(invalid.elements.get("ipa").hidden,true);

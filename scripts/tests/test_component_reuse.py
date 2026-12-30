@@ -126,3 +126,24 @@ class ReuseTests(unittest.TestCase):
         t=self.target
         with patch.dict("os.environ",{"GITHUB_REF":"refs/heads/"+BRANCH,"PRIOR_RUN_ID":"","ADDITIONAL_CHECKS":""}),patch.object(release_plan,"paged",return_value=[candidate(19,B)]):
             with self.assertRaisesRegex(ValueError,"Verification exists"):release_plan.schedule(t)
+
+    def test_android_fix_keeps_ios_and_site_from_prior_combined_success(self):
+        self.target["fingerprints"]=manifest(**{"android/app/build.gradle.kts":"changed"})
+        self.jobs["ios"]=(1,job("ios"))
+        with patch.object(provenance,"load_plan",return_value=(candidate(),self.plan,self.jobs)), \
+             patch.object(provenance,"fingerprints_at",return_value=manifest()), \
+             patch.object(provenance.subprocess,"run") as git, \
+             patch.object(provenance,"native_artifact",return_value={"artifact_id":123,"artifact_digest":"sha256:"+"a"*64}):
+            git.return_value.returncode=0
+            proofs=provenance.select_reuse(self.target,BRANCH,[candidate()],{"android","ios","website","shared"})
+            self.assertEqual(set(proofs),{"ios","website"})
+    def test_website_fix_keeps_both_native_artifacts(self):
+        self.target["fingerprints"]=manifest(**{"pages/install.js":"changed"})
+        self.jobs["ios"]=(1,job("ios"))
+        with patch.object(provenance,"load_plan",return_value=(candidate(),self.plan,self.jobs)), \
+             patch.object(provenance,"fingerprints_at",return_value=manifest()), \
+             patch.object(provenance.subprocess,"run") as git, \
+             patch.object(provenance,"native_artifact",return_value={"artifact_id":123,"artifact_digest":"sha256:"+"a"*64}):
+            git.return_value.returncode=0
+            proofs=provenance.select_reuse(self.target,BRANCH,[candidate()],{"android","ios","website","shared"})
+            self.assertEqual(set(proofs),{"android","ios"})

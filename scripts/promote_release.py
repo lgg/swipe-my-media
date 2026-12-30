@@ -32,6 +32,16 @@ def check_artifact_provenance(root,platform,sha,tree,attempt):
     if int((root/f"{platform}-attempt.txt").read_text())!=attempt:
         raise ValueError("Artifact job attempt mismatch")
 
+def verify_existing_assets(prior,expected,artifacts,target,download):
+    present={a["name"] for a in prior["assets"]}
+    if prior["prerelease"] or not present<=expected or not prior["draft"] and present!=expected:
+        raise ValueError("Published scope differs; refusing replacement")
+    target.mkdir()
+    for name in sorted(present):
+        download(name,target)
+        if digest(target/name)!=digest(artifacts/name):raise ValueError("Published asset differs; refusing replacement")
+    return present
+
 def main():
     run_id=os.environ["RUN_ID"]
     if not run_id.isdecimal(): raise ValueError("Invalid run ID")
@@ -137,13 +147,8 @@ def main():
             page+=1
         prior=next((r for r in releases if r["tag_name"]==tag),None)
         if prior:
-            present={a["name"] for a in prior["assets"]}
-            if prior["prerelease"] or not present<=expected or not prior["draft"] and present!=expected:
-                raise ValueError("Published scope differs; refusing replacement")
-            target=Path("existing");target.mkdir()
-            for name in sorted(present):
-                gh("release","download",tag,"--dir",str(target),"--pattern",name)
-                if digest(target/name)!=digest(artifacts/name): raise ValueError("Published asset differs; refusing replacement")
+            present=verify_existing_assets(prior,expected,artifacts,Path("existing"),
+                lambda name,target:gh("release","download",tag,"--dir",str(target),"--pattern",name))
             if prior["draft"]:
                 if prior["target_commitish"]!=os.environ["GITHUB_SHA"] and not remote:
                     raise ValueError("Draft targets a different commit")

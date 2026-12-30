@@ -35,6 +35,9 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(version["minOSVersion"],"16.0")
         self.assertNotIn("marketplaceID",source["apps"][0])
         self.assertIn(M.digest(self.ipa),(self.path/"SHA256SUMS.txt").read_text())
+    def test_mixed_partial_metadata_cannot_fall_back_to_legacy(self):
+        with self.assertRaisesRegex(ValueError,"Incomplete independent"):
+            M.normalize({"tag":"v1.0.0","android":{"tag":"v1.1.0"},"apk":{},"ipa":{}})
     def test_reject_prerelease_and_wrong_version(self):
         for tag in ["v1.0.0-rc1","v1.0.1"]:
             with self.assertRaises(ValueError):M.generate(tag,self.path,self.path/"pages")

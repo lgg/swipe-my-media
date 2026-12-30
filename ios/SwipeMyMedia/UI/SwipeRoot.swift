@@ -144,14 +144,29 @@ struct SwipeRoot:View{
             Button(L("dismiss"),role:.cancel){model.problem=nil}
         }message:{Text(model.problem ?? "")}
     }
+    private var overflowMenu:some View{
+        Menu{
+            ForEach(Section.allCases,id:\.self){section in Button(section.label){model.section=section}}
+        }label:{AppIcon(mark:.more,label:L("overflow")).frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel(L("overflow"))
+    }
+    private var headerNavigation:some View{
+        HStack(spacing:4){ForEach(model.preferences.sections,id:\.self){section in IconButton(mark:section.icon,label:section.label){model.section=section}}}
+    }
     private var sectionHeader:some View{
-        HStack{
-                        Text(model.section.label).font(.title2.bold());Spacer()
-                        if !model.preferences.bottomNavigation{ForEach(model.preferences.sections,id:\.self){section in IconButton(mark:section.icon,label:section.label){model.section=section}}}
-                        Menu{
-                            ForEach(Section.allCases,id:\.self){section in Button(section.label){model.section=section}}
-                        }label:{AppIcon(mark:.more,label:L("overflow")).frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel(L("overflow"))
-                    }.padding(.leading,16).padding(.trailing,6)
+        ViewThatFits(in:.horizontal){
+            HStack(spacing:4){
+                Text(model.section.label).font(.title2.bold()).fixedSize(horizontal:true,vertical:false)
+                Spacer(minLength:4)
+                if !model.preferences.bottomNavigation{headerNavigation}
+                overflowMenu
+            }.padding(.leading,16).padding(.trailing,6)
+            VStack(spacing:0){
+                HStack{Text(model.section.label).font(.title2.bold());Spacer();overflowMenu}.padding(.leading,16).padding(.trailing,6)
+                if !model.preferences.bottomNavigation{
+                    ScrollView(.horizontal,showsIndicators:false){headerNavigation.padding(.horizontal,16)}
+                }
+            }
+        }
     }
 }
 struct SummaryView:View{

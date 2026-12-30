@@ -326,11 +326,11 @@ class AppController(application: Application,private val savedState:SavedStateHa
             finally{busy=false;if(refreshGate.pending)refresh()}
         }
     }
-    suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>):Boolean{
+    suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>,protectedGroups:List<Set<String>> = emptyList()):Boolean{
         if(busy)return false
         busy=true
         return try{
-            state.commitAnalysis(trash,keep,revisions);true
+            state.commitAnalysis(trash,keep,revisions,protectedGroups);true
         }catch(_:Exception){problem=R.string.error_state;false}
         finally{busy=false;if(refreshGate.pending)refresh()}
     }
@@ -353,7 +353,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
                 if(disableIndividualConfirmation)settings{it.copy(confirmIndividualReturns=false)}
             }catch(e:CancellationException){throw e}
             catch(_:Exception){problem=R.string.error_state}
-            finally{busy=false}
+            finally{busy=false;if(refreshGate.pending)refresh()}
         }
     }
     fun cancelMark(row:AssetRow){if(busy)return;viewModelScope.launch{try{state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}

@@ -207,14 +207,23 @@ fun bytesText(value:Long?):String?=value?.let{
     c.problem?.let{message->AlertDialog(onDismissRequest={c.problem=null},text={Text(stringResource(message))},confirmButton={TextButton({c.problem=null}){Text(stringResource(R.string.dismiss))}})}
 }
 @Composable private fun SectionHeader(c:AppController){
-    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=4.dp,top=6.dp,bottom=6.dp),verticalAlignment=Alignment.CenterVertically){
-                    Text(stringResource(c.section.label()),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
-                    if(!c.prefs.bottomNavigation)c.prefs.sections.forEach{section->SmallIcon(section.icon(),section.label()){c.section=section}}
-                    var menu by remember{mutableStateOf(false)}
-                    Box{SmallIcon(Mark.MORE,R.string.overflow){menu=true}
-                        DropdownMenu(menu,{menu=false}){Section.entries.forEach{section->DropdownMenuItem(text={Text(stringResource(section.label()))},onClick={c.section=section;menu=false})}}
-                    }
+    BoxWithConstraints(Modifier.fillMaxWidth()){
+        val fontScale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val inline=c.prefs.bottomNavigation||maxWidth>=20.dp+48.dp*(c.prefs.sections.size+1)+140.dp*fontScale
+        var menu by remember{mutableStateOf(false)}
+        Column{
+            Row(Modifier.fillMaxWidth().padding(start=16.dp,end=4.dp,top=6.dp,bottom=6.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(stringResource(c.section.label()),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+                if(!c.prefs.bottomNavigation&&inline)c.prefs.sections.forEach{section->SmallIcon(section.icon(),section.label()){c.section=section}}
+                Box{SmallIcon(Mark.MORE,R.string.overflow){menu=true}
+                    DropdownMenu(menu,{menu=false}){Section.entries.forEach{section->DropdownMenuItem(text={Text(stringResource(section.label()))},onClick={c.section=section;menu=false})}}
                 }
+            }
+            if(!c.prefs.bottomNavigation&&!inline)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=16.dp),horizontalArrangement=Arrangement.Center){
+                c.prefs.sections.forEach{section->SmallIcon(section.icon(),section.label()){c.section=section}}
+            }
+        }
+    }
 }
 @Composable fun Home(c:AppController,analysis:(Boolean)->Unit){
     val overall=MediaRules.progress(c.media,c.pending.size,c.scanComplete,c.adequateAccess)

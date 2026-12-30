@@ -4,6 +4,16 @@ final class LibraryDatabaseTests:XCTestCase {
     private func sample(bytes:Int64=100)->AssetRow {
         AssetRow(id:"asset-1",name:"img.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:bytes,revised:1)
     }
+    func testDuplicateConfirmationCannotLoseNewlyQueuedSurvivor()throws{
+        let store=try LibraryDatabase(path:":memory:")
+        let first=sample(),second=AssetRow(id:"asset-2",name:"img2.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:100,revised:1)
+        try store.reconcile([first,second]);try store.commit(second.id,action:.trash)
+        let revisions=[first.id:first.revised,second.id:second.revised]
+        XCTAssertThrowsError(try store.commitAnalysis(trash:[first.id],keep:[],revisions:revisions,protectedGroups:[[first.id,second.id]]))
+        XCTAssertEqual(try store.assets().first{$0.id==first.id}?.decision,Decision.unsorted.rawValue)
+        try store.commitAnalysis(trash:[first.id],keep:[],revisions:revisions)
+        XCTAssertEqual(try store.assets().first{$0.id==first.id}?.decision,Decision.pending.rawValue)
+    }
     func testQueueReturnIsNotUndoAndPreservesLifetimeAndOtherDecisions() throws {
         let store=try LibraryDatabase(path:":memory:")
         let first=sample()

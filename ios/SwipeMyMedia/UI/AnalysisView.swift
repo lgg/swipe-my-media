@@ -15,6 +15,12 @@ struct AnalysisView:View {
     @State var duel:DuelState?
     @State var revisions:[String:Int64?]=[:]
     @State var confirm=false
+    @State private var warned=false
+    @State private var confirmedSelection=Set<String>()
+    private func losesAllCopies(_ ids:Set<String>)->Bool{
+        let surviving=Set(model.rows.filter{$0.present&&$0.decision != Decision.pending.rawValue&&$0.revised==(revisions[$0.id] ?? nil)}.map(\.id))
+        return AnalysisRules.losesAllCopies(exact,selected:ids,surviving:surviving)
+    }
     @State var preview:AssetRow?
     private let checkpoint=DuelStore()
     private func key(_ group:[Candidate])->String{
@@ -68,7 +74,7 @@ struct AnalysisView:View {
                         }}.padding(.horizontal,-16)
                         .onChange(of:validIDs){ids in selected.formIntersection(ids)}
                         SelectionFooter(rows:groups.flatMap{$0.1}.filter{selected.contains($0.id)&&$0.decision != Decision.pending.rawValue}){selected.removeAll()}
-                        Button{confirm=true}label:{Text(L("add_deletion_queue")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent).disabled(selected.intersection(validIDs).isEmpty)
+                        Button{confirmedSelection=selected.intersection(validIDs);warned=losesAllCopies(confirmedSelection);confirm=true}label:{Text(L("add_deletion_queue")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent).disabled(selected.intersection(validIDs).isEmpty)
                         }
                     }
                 }else if seriesIndex>=series.count {Text(L("no_groups"))}
@@ -117,9 +123,12 @@ struct AnalysisView:View {
             scanning=false
         }
         .fullScreenCover(item:$preview){FullscreenPreview(row:$0,model:model)}
-        .alert(L(duplicates ? (AnalysisRules.losesAllCopies(exact,selected:selected,surviving:Set(model.rows.filter{$0.present&&$0.decision != Decision.pending.rawValue&&$0.revised==(revisions[$0.id] ?? nil)}.map(\.id))) ? "no_survivor":"add_deletion_queue"):"duel_confirm"),isPresented:$confirm){
+        .alert(L(duplicates ? (warned ? "no_survivor":"add_deletion_queue"):"duel_confirm"),isPresented:$confirm){
             Button(L("confirm")){
-                if duplicates{if model.commitAnalysis(trash:selected,keep:[],revisions:revisions){dismiss()}}
+                if duplicates{
+                    let groupsToProtect:[Set<String>]=warned ? []:exact.map{Set($0.items.map(\.id))}
+                    if model.commitAnalysis(trash:confirmedSelection,keep:[],revisions:revisions,protectedGroups:groupsToProtect){dismiss()}
+                }
                 else if let duel{
                     let group=series[seriesIndex]
                     let keep=Set(group.map(\.id)).subtracting(duel.selected).subtracting(duel.step.untouched)

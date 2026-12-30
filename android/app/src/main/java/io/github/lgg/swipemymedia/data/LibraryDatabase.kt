@@ -239,7 +239,7 @@ class LibraryState(private val db: LibraryDatabase) {
             nativeOp?.let{dao.operation(it.copy(state="confirmed"))}
         }
 
-    suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>)=db.withTransaction{
+    suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>,protectedGroups:List<Set<String>> = emptyList())=db.withTransaction{
         require(trash.intersect(keep).isEmpty())
         val ids=trash+keep
         require(ids.all{revisions.containsKey(it)})
@@ -248,6 +248,10 @@ class LibraryState(private val db: LibraryDatabase) {
             require(row.present&&!row.confirmedTrash&&row.revised==revisions[id])
             require(row.decision!=Decision.PENDING.name)
             if(id in keep)require(row.decision==Decision.UNSORTED.name)
+        }
+        // Recheck the surviving copy in the same transaction as the queue mutation.
+        for(group in protectedGroups.filter{it.any{member->member in trash}}){
+            require((group-trash).any{id->dao.asset(id)?.let{row->row.present&&!row.confirmedTrash&&row.decision!=Decision.PENDING.name&&revisions.containsKey(id)&&row.revised==revisions[id]}==true})
         }
         for(id in keep)commit(id,Action.KEEP)
         for(id in trash)commit(id,Action.TRASH)

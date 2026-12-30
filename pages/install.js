@@ -7,7 +7,8 @@ function platform(name){
     }
 }
 const ua=navigator.userAgent;
-platform(/iPad|iPhone|iPod/.test(ua)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1)?"ios":"android");
+const requestedPlatform=globalThis.location?.hash?.slice(1);
+platform(["android","ios"].includes(requestedPlatform)?requestedPlatform:(/iPad|iPhone|iPod/.test(ua)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1)?"ios":"android"));
 byId("android-tab").addEventListener("click",()=>platform("android"));
 byId("ios-tab").addEventListener("click",()=>platform("ios"));
 for(const button of document.querySelectorAll("[data-copy]")){
@@ -19,8 +20,9 @@ for(const button of document.querySelectorAll("[data-copy]")){
 }
 function link(id,url){const a=byId(id);a.href=url;a.hidden=false;}
 function releaseLinks(data,source){
-    const androidTag=typeof data==="string"?data:data.android?.tag??data.tag;
-    const iosTag=typeof data==="string"?data:data.ios?.tag??data.tag;
+    const split=typeof data==="object"&&data!==null&&("android" in data||"ios" in data);
+    const androidTag=typeof data==="string"?data:split?data.android?.tag:data.tag;
+    const iosTag=typeof data==="string"?data:split?data.ios?.tag:data.tag;
     const tag=androidTag;
     if(![androidTag,iosTag].every(t=>/^v\d+\.\d+\.\d+$/.test(t)))throw Error("invalid release");
     if(source!=="https://lgg.github.io/swipe-my-media/source.json")throw Error("invalid source");

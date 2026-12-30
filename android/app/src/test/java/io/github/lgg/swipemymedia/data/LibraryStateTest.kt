@@ -23,6 +23,26 @@ class LibraryStateTest {
     @After fun close(){db.close()}
     private fun row()=AssetRow("external:1","content://media/external/images/media/1","DCIM/","photo.jpg","image/jpeg",Kind.PHOTO.name,1,1,100,1)
 
+    @Test fun duplicateConfirmationCannotLoseNewlyQueuedSurvivor()=runBlocking{
+        val first=row();val second=first.copy(id="external:2",uri="content://media/external/images/media/2")
+        state.reconcile(listOf(first,second));state.commit(second.id,Action.TRASH)
+        val revisions=mapOf(first.id to first.revised,second.id to second.revised)
+        var rejected=false
+        try{state.commitAnalysis(setOf(first.id),emptySet(),revisions,listOf(setOf(first.id,second.id)))}catch(_:IllegalArgumentException){rejected=true}
+        assertTrue(rejected);assertEquals(Decision.UNSORTED.name,state.dao.asset(first.id)?.decision)
+        state.commitAnalysis(setOf(first.id),emptySet(),revisions)
+        assertEquals(Decision.PENDING.name,state.dao.asset(first.id)?.decision)
+    }
+
+    @Test fun indexCountOnlyIncludesActuallyVisibleSourceFiles(){
+        val source=io.github.lgg.swipemymedia.platform.Source("DCIM/",true)
+        assertTrue(source.visibleFile("DCIM/Camera/","edited.jpg"))
+        assertFalse(source.visibleFile("DCIM/.temporary/","edited.jpg"))
+        assertFalse(source.visibleFile("DCIM/Camera/",".pending.jpg"))
+        assertFalse(source.visibleFile("dcim/Camera/","edited.jpg"))
+        assertFalse(source.copy(recursive=false).visibleFile("DCIM/Camera/","edited.jpg"))
+    }
+
     @Test fun markCancelAndUndoNeverCountNativeTrash()=runBlocking {
         state.reconcile(listOf(row()))
         state.commit(row().id,Action.TRASH)
