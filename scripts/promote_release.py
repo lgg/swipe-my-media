@@ -8,7 +8,8 @@ import zipfile
 import plistlib
 from pathlib import Path
 from generate_release_metadata import BASE, digest, generate, normalize
-from verification_provenance import collect_verified, required_jobs
+from verification_provenance import collect_verified, required_jobs, native_artifact
+from component_inputs import COMPONENTS, fingerprints_at, affected
 from release_plan import resolve, version_at
 from site_publication import preserve_website, write_manifest
 
@@ -47,19 +48,26 @@ def main():
         raise ValueError("Publication intent differs")
     if not plan["publish"] or os.environ.get("PROMOTE_SCOPE")!=",".join(plan["publish"]):
         raise ValueError("Explicit promotion scope must match the verified intent")
-    paths=git("diff","--name-only","--no-renames",plan["base"],sha).splitlines()
     before={p:version_at(plan["base"],p) for p in NAMES}
     after={p:version_at(sha,p) for p in NAMES}
-    publish,required=resolve(intent,paths,before,after)
-    if publish!=plan["publish"] or not set(required)<=set(plan["checks"]) or {p:list(v) for p,v in after.items()}!=plan["versions"]:
+    publish,_=resolve(intent,[],before,after)
+    changed=affected(fingerprints_at(plan["base"]),fingerprints_at(sha))
+    required=set(publish)|(changed&COMPONENTS)
+    if publish!=plan["publish"] or not required<=set(plan["checks"]) or {p:list(v) for p,v in after.items()}!=plan["versions"]:
         raise ValueError("Verified checks or versions differ from actual inputs")
+    if (required or "shared" in changed) and not plan["shared_required"]:
+        raise ValueError("Required shared verification absent")
     artifacts=Path("artifacts");artifacts.mkdir()
     native=sorted(set(plan["publish"]) & NAMES.keys())
     for platform in native:
         out=Path(platform+"-verified")
-        artifact_run,attempt=provenance[platform]
+        proof=provenance[platform]
+        artifact_run=proof["run_id"]
+        actual_artifact=native_artifact(artifact_run,platform)
+        if any(proof[key]!=value for key,value in actual_artifact.items()):
+            raise ValueError("Native artifact identity changed")
         gh("run","download",artifact_run,"-n",platform+"-verified","-D",str(out))
-        check_artifact_provenance(out,platform,sha,tree,attempt)
+        check_artifact_provenance(out,platform,proof["sha"],proof["tree"],proof["attempt"])
         package=out/NAMES[platform]
         if digest(package)!=(out/f"{platform}-hash.txt").read_text().strip(): raise ValueError("Artifact digest mismatch")
         if platform=="android":
@@ -81,6 +89,11 @@ def main():
             old=tuple(map(int,existing[platform]["version"].split(".")))
             if new<old: raise ValueError("Refusing downgrade of published component")
         generate(tag,artifacts,Path("pages"),prior_source,prior_release,native)
+        metadata_path=Path("pages/release.json")
+        metadata=json.loads(metadata_path.read_text())
+        for platform in native:
+            metadata[platform]["provenance"]={**provenance[platform],"verified_sha":sha,"verified_tree":tree}
+        metadata_path.write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
     else:
         shutil.copyfile(prior_source,Path("pages/source.json"))
         shutil.copyfile(prior_release,Path("pages/release.json"))
@@ -140,7 +153,7 @@ def main():
         else:
             gh("release","create",tag,"--draft","--target",os.environ["GITHUB_SHA"],"--title","Swipe My Media "+tag,"--notes","Verified "+", ".join(native)+" release",*[str(artifacts/name) for name in sorted(expected)])
             gh("release","edit",tag,"--draft=false","--latest="+("true" if "android" in native else "false"))
-    Path("publication-plan.json").write_text(json.dumps(plan))
+    Path("publication-plan.json").write_text(json.dumps({**plan,"artifact_proofs":provenance}))
     with open(os.environ["GITHUB_OUTPUT"],"a") as out:
         out.write("verified_sha="+sha+"\n")
         out.write("verified_branch="+run["head_branch"]+"\n")

@@ -15,7 +15,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: native-verification-${{ github.sha }}
+  group: native-verification-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   plan:
