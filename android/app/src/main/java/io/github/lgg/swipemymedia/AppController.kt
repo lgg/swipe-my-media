@@ -240,7 +240,11 @@ class AppController(application: Application,private val savedState:SavedStateHa
         observer=object:DbObserver(Handler(Looper.getMainLooper())){
             override fun onChange(selfChange:Boolean){
                 refreshDelay?.cancel()
-                refreshDelay=viewModelScope.launch{delay(650);refresh()}
+                refreshDelay=viewModelScope.launch{
+                    val changed=try{library.snapshotStamp()!=lastStamp}catch(e:CancellationException){throw e}catch(_:Exception){true}
+                    if(changed&&!syncing){indexChecked=false;indexDone=false;indexStatus=false;indexHide?.cancel()}
+                    delay(650);refresh()
+                }
             }
         }
         try{getApplication<Application>().contentResolver.registerContentObserver(MediaStore.Files.getContentUri("external"),true,observer!!)}

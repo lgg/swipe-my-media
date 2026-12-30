@@ -179,6 +179,21 @@ final class PhotoLibrary {
             DispatchQueue.main.async { completion(image,degraded,error) }
         }
     }
+    func videoPreview(id:String,completion:@escaping (UIImage?)->Void)->PHImageRequestID?{
+        guard let item=asset(id),item.mediaType == .video,item.duration.isFinite else{return nil}
+        let options=PHVideoRequestOptions();options.isNetworkAccessAllowed=false
+        return imageManager.requestAVAsset(forVideo:item,options:options){asset,_,_ in
+            guard let asset else{DispatchQueue.main.async{completion(nil)};return}
+            Task{
+                let generator=AVAssetImageGenerator(asset:asset)
+                generator.appliesPreferredTrackTransform=true;generator.maximumSize=CGSize(width:320,height:320)
+                let time=CMTime(seconds:max(0,item.duration/2),preferredTimescale:600)
+                let result=try? await generator.image(at:time)
+                let image=result.map{UIImage(cgImage:$0.image)}
+                await MainActor.run{completion(image)}
+            }
+        }
+    }
     func mediaResources(_ asset:PHAsset)->[PHAssetResource]{
         PHAssetResource.assetResources(for:asset).filter{[.photo,.video,.alternatePhoto,.pairedVideo,.fullSizePhoto,.fullSizeVideo].contains($0.type)}
     }

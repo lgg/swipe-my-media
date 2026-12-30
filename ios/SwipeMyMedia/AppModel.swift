@@ -225,7 +225,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             refreshPlan.record(ids)
             if !ids.isEmpty{scanComplete=false}
         }else{refreshPlan.requireFull();scanComplete=false}
-        if refreshPlan.pending{scheduleChanges()}
+        if refreshPlan.pending{if !syncing{indexChecked=false;indexHide?.cancel();indexStatus=false;indexDone=false};scheduleChanges()}
     }
     private func scheduleChanges(){
         changeTask?.cancel()

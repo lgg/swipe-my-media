@@ -38,6 +38,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -271,6 +273,30 @@ fun bytesText(value:Long?):String?=value?.let{
         if(value>0f)Box(Modifier.fillMaxWidth(value.coerceIn(0f,1f)).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
     }
 }
+/** Measure the shared value row first, then place each interactive metric as a single column. */
+@Composable fun AlignedMetricRow(indices:List<Int>,value:@Composable (Int)->Unit,label:@Composable (Int)->Unit,action:((Int)->Unit)?=null,interactive:Set<Int> = emptySet()){
+    SubcomposeLayout(Modifier.fillMaxWidth()){constraints->
+        val gap=4.dp.roundToPx()
+        val width=constraints.maxWidth
+        val available=(width-gap*(indices.size-1)).coerceAtLeast(0)
+        val sizes=indices.indices.map{offset->available/indices.size+if(offset<available%indices.size)1 else 0}
+        val valueHeight=indices.mapIndexed{offset,index->
+            subcompose("measure-$index"){Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){value(index)}}.single().measure(Constraints(maxWidth=sizes[offset])).height
+        }.maxOrNull()?.coerceAtLeast(44.dp.roundToPx())?:44.dp.roundToPx()
+        val cells=indices.mapIndexed{offset,index->
+            subcompose("cell-$index"){
+                Column(Modifier.fillMaxWidth().then(if(index in interactive&&action!=null)Modifier.clickable{action(index)}else Modifier),horizontalAlignment=Alignment.CenterHorizontally){
+                    Box(Modifier.fillMaxWidth().height(valueHeight.toDp()),contentAlignment=Alignment.Center){value(index)}
+                    label(index)
+                }
+            }.single().measure(Constraints.fixedWidth(sizes[offset]))
+        }
+        layout(width,cells.maxOfOrNull{it.height}?:0){
+            var x=0
+            cells.forEachIndexed{offset,cell->cell.placeRelative(x,0);x+=sizes[offset]+gap}
+        }
+    }
+}
 @Composable fun Summary(c:AppController){
     val p=MediaRules.progress(c.media,c.pending.size,c.scanComplete,c.adequateAccess)
     val ratio=if(p.total==0)0f else p.processed.toFloat()/p.total
@@ -295,22 +321,14 @@ fun bytesText(value:Long?):String?=value?.let{
             val trashSize=if(trashed.any{it.trashBytes==null})stringResource(R.string.partial_size,bytesText(knownVolume(c.lifetime))?:stringResource(R.string.unknown_size))else bytesText(knownVolume(c.lifetime))?:stringResource(R.string.unknown_size)
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 (0..3).toList().chunked(columns).forEach{indices->
-                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        indices.forEach{index->
-                            val modifier=Modifier.weight(1f).then(if(index==2)Modifier.clickable{c.section=Section.DELETION_QUEUE}else Modifier)
-                            Column(modifier,horizontalAlignment=Alignment.CenterHorizontally){
-                                Box(Modifier.fillMaxWidth().heightIn(min=44.dp),contentAlignment=Alignment.Center){
-                                    when(index){
-                                        0->if(c.syncing&&c.indexStatus&&!c.indexDone)CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)else AppIcon(if(indexLabel==R.string.index_complete)Mark.CHECK_CIRCLE else Mark.HISTORY,stringResource(indexLabel),color=if(indexLabel==R.string.index_complete)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                        1->Text(c.lifetime.count{it.sorted}.toString(),style=MaterialTheme.typography.titleMedium)
-                                        2->Text(c.pending.size.toString()+" / "+queueSize(c.pending),style=MaterialTheme.typography.titleMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                                        else->Text(trashed.size.toString()+" / "+trashSize,style=MaterialTheme.typography.titleMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                                    }
-                                }
-                                Text(stringResource(when(index){0->indexLabel;1->R.string.sorted;2->R.string.in_deletion_queue;else->R.string.sent_to_trash}),style=MaterialTheme.typography.labelSmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                            }
+                    AlignedMetricRow(indices,{index->
+                        when(index){
+                            0->if(c.syncing&&c.indexStatus&&!c.indexDone)CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)else AppIcon(if(indexLabel==R.string.index_complete)Mark.CHECK_CIRCLE else Mark.HISTORY,stringResource(indexLabel),color=if(indexLabel==R.string.index_complete)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            1->Text(c.lifetime.count{it.sorted}.toString(),style=MaterialTheme.typography.titleMedium)
+                            2->Text(c.pending.size.toString()+" / "+queueSize(c.pending),style=MaterialTheme.typography.titleMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                            else->Text(trashed.size.toString()+" / "+trashSize,style=MaterialTheme.typography.titleMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                         }
-                    }
+                    },{index->Text(stringResource(when(index){0->indexLabel;1->R.string.sorted;2->R.string.in_deletion_queue;else->R.string.sent_to_trash}),style=MaterialTheme.typography.labelSmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)},action={c.section=Section.DELETION_QUEUE},interactive=setOf(2))
                 }
             }
         }
@@ -631,6 +649,8 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
     var period by remember { mutableStateOf<String?>(null) }
     val groups=rows.groupBy{it.created?.let{date->java.time.YearMonth.from(Instant.ofEpochMilli(date).atZone(ZoneId.systemDefault()))}}
         .entries.sortedWith(compareByDescending<Map.Entry<java.time.YearMonth?,List<AssetRow>>>{it.key!=null}.thenByDescending{it.key})
+    val periodKeys=groups.map{it.key?.toString()?:"unknown"}
+    LaunchedEffect(periodKeys){if(period!=null&&period !in periodKeys)period=null}
     val visible=groups.filter{period==null||period==(it.key?.toString()?:"unknown")}
     val visibleIDs=visible.flatMap{it.value}.mapTo(HashSet()){it.id}
     val hidden=selection.count{it.id !in visibleIDs}
@@ -638,11 +658,7 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
         if(rows.isEmpty())Text(stringResource(R.string.no_pending),modifier=Modifier.fillMaxWidth().padding(top=16.dp),textAlign=androidx.compose.ui.text.style.TextAlign.Center)
         else{
             val photos=rows.count{it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name}
-            Row(Modifier.fillMaxWidth()){
-                Metric(photos.toString(),stringResource(R.string.photos),Modifier.weight(1f))
-                Metric((rows.size-photos).toString(),stringResource(R.string.videos),Modifier.weight(1f))
-                Metric(queueSize(rows),stringResource(R.string.total_size),Modifier.weight(1f))
-            }
+            AlignedMetricRow(listOf(0,1,2),{index->Text(when(index){0->photos.toString();1->(rows.size-photos).toString();else->queueSize(rows)},style=MaterialTheme.typography.titleMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)},{index->Text(stringResource(when(index){0->R.string.photos;1->R.string.videos;else->R.string.total_size}),style=MaterialTheme.typography.labelSmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)})
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 val periods=listOf<String?>(null)+groups.map{it.key?.toString()?:"unknown"}
                 Choice("",periods,period,{value->if(value==null)stringResource(R.string.all_dates)else if(value=="unknown")stringResource(R.string.unknown_date)else java.time.YearMonth.parse(value).format(DateTimeFormatter.ofPattern("LLLL yyyy"))}){period=it}
@@ -739,15 +755,16 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
     if(!c.prefs.achievements||keys.isEmpty()){
         Box(Modifier.fillMaxSize().padding(16.dp),contentAlignment=Alignment.TopCenter){Text(stringResource(R.string.no_achievements))}
     }else BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal=16.dp)){
-        val columns=maxOf(1,(maxWidth/(140.dp+8.dp)).toInt())
-        val width=(maxWidth-8.dp*(columns-1))/columns
+        val minCard=if(androidx.compose.ui.platform.LocalDensity.current.fontScale>1.3f)175.dp else 140.dp
+        val columns=maxOf(1,((maxWidth+8.dp)/(minCard+8.dp)).toInt())
+        val width=if(keys.size==1)minOf(maxWidth,180.dp)else(maxWidth-8.dp*(columns-1))/columns
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            keys.chunked(columns).forEach{group->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally)){
+            keys.chunked(columns).forEach{group->Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally)){
                 group.forEach{key->
                     val n=key.substringAfter(':').toLongOrNull()?:0L
                     val label=when(key.substringBefore(':')){"sorted"->R.string.sorted;"volume"->R.string.volume;"catalog"->R.string.completed_catalogs;else->R.string.library_complete}
                     val number=if(label==R.string.volume)bytesText(n)?:"" else java.text.NumberFormat.getIntegerInstance().format(n)
-                    Card(Modifier.width(width).heightIn(min=112.dp)){Column(Modifier.fillMaxWidth().padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){AppIcon(Mark.AWARD,stringResource(label),color=MaterialTheme.colorScheme.primary);Metric(number,stringResource(label))}}
+                    Card(Modifier.width(width).fillMaxHeight().heightIn(min=112.dp)){Column(Modifier.fillMaxSize().padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){AppIcon(Mark.AWARD,stringResource(label),color=MaterialTheme.colorScheme.primary);Metric(number,stringResource(label))}}
                 }
             }}
         }

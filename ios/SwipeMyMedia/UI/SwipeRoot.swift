@@ -44,6 +44,44 @@ struct Metric:View{
     let number:String;let label:String
     var body:some View{VStack(spacing:3){Text(number).font(.title2.monospacedDigit());Text(label).font(.caption).multilineTextAlignment(.center)}.frame(maxWidth:.infinity)}
 }
+private struct MetricValueHeight:PreferenceKey{
+    static var defaultValue:CGFloat=44
+    static func reduce(value:inout CGFloat,nextValue:()->CGFloat){value=max(value,nextValue())}
+}
+struct AlignedMetricRow<Value:View>:View{
+    let indices:[Int]
+    let labels:[String]
+    var actionIndex:Int?=nil
+    var action:(()->Void)?=nil
+    @ViewBuilder let value:(Int)->Value
+    @State private var height:CGFloat=44
+    init(indices:[Int],labels:[String],actionIndex:Int?=nil,action:(()->Void)?=nil,@ViewBuilder value:@escaping (Int)->Value){self.indices=indices;self.labels=labels;self.actionIndex=actionIndex;self.action=action;self.value=value}
+    var body:some View{
+        HStack(alignment:.top,spacing:4){
+            ForEach(indices,id:\.self){index in
+                if index==actionIndex,let action{
+                    Button(action:action){cell(index)}.buttonStyle(.plain)
+                }else{cell(index)}
+            }
+        }.onPreferenceChange(MetricValueHeight.self){height=$0}
+    }
+    private func cell(_ index:Int)->some View{
+        VStack(spacing:3){
+            value(index).fixedSize(horizontal:false,vertical:true)
+                .background{GeometryReader{proxy in Color.clear.preference(key:MetricValueHeight.self,value:proxy.size.height)}}
+                .frame(minHeight:height)
+            Text(labels[index]).font(.caption2).multilineTextAlignment(.center)
+        }.frame(minWidth:76,maxWidth:.infinity).accessibilityElement(children:.combine)
+    }
+}
+struct AlignedMetrics:View{
+    let values:[String];let labels:[String]
+    var body:some View{
+        AlignedMetricRow(indices:Array(values.indices),labels:labels){index in
+            Text(values[index]).font(.title3.monospacedDigit()).multilineTextAlignment(.center)
+        }
+    }
+}
 struct SwipeRoot:View{
     @ObservedObject var model:AppModel
     @Environment(\.colorScheme) var colors
@@ -132,8 +170,8 @@ struct SummaryView:View{
         VStack(spacing:16){
             VStack(spacing:4){HStack{Text(String(format:L("percent"),Int(ratio*100)));Spacer();Text(countText(p.processed,p.total))}.font(.caption.monospacedDigit());ProgressView(value:ratio)}
             ViewThatFits(in:.horizontal){
-                if !typeSize.isAccessibilitySize{HStack(alignment:.top,spacing:4){ForEach(0..<4){metric($0)}}}
-                LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:8){ForEach(0..<4){metric($0)}}
+                if !typeSize.isAccessibilitySize{metricRow([0,1,2,3])}
+                VStack(spacing:8){metricRow([0,1]);metricRow([2,3])}
             }
             if model.indexStatus{
                 VStack(spacing:4){
@@ -144,23 +182,18 @@ struct SummaryView:View{
             }
         }
     }
-    @ViewBuilder private func metric(_ index:Int)->some View{
-        if index==2{Button{model.section = .deletionQueue}label:{metricContent(index)}.buttonStyle(.plain)}
-        else{metricContent(index)}
-    }
-    private func metricContent(_ index:Int)->some View{
-        let trashed=model.lifetime.filter(\.trashed)
-        let bytes=byteText(knownVolume(model.lifetime))
-        let trashSize=trashed.contains{$0.trashBytes==nil} ? String(format:L("partial_size"),bytes):bytes
-        return VStack(spacing:3){
-                Group{
-                    if index==0{
-                        if model.syncing && model.indexStatus && !model.indexDone{ProgressView()}
-                        else{Image(systemName:indexLabel==L("index_complete") ? "checkmark.circle":"clock").font(.title2).foregroundStyle(indexLabel==L("index_complete") ? Color.accentColor:.secondary)}
-                    }else{Text(index==1 ? model.lifetime.filter(\.sorted).count.formatted():index==2 ? "\(model.pending.count) / "+queueSize(model.pending):"\(trashed.count) / "+trashSize).font(.subheadline.monospacedDigit()).multilineTextAlignment(.center)}
-                }.frame(minHeight:44)
-                Text(index==0 ? indexLabel:L(index==1 ? "sorted":index==2 ? "in_deletion_queue":"sent_to_trash")).font(.caption2).multilineTextAlignment(.center)
-            }.frame(maxWidth:.infinity)
+    private func metricRow(_ indices:[Int])->some View{
+        AlignedMetricRow(indices:indices,labels:[indexLabel,L("sorted"),L("in_deletion_queue"),L("sent_to_trash")],actionIndex:2,action:{model.section = .deletionQueue}){index in
+            if index==0{
+                if model.syncing && model.indexStatus && !model.indexDone{ProgressView()}
+                else{Image(systemName:indexLabel==L("index_complete") ? "checkmark.circle":"clock").font(.title2).foregroundStyle(indexLabel==L("index_complete") ? Color.accentColor:.secondary)}
+            }else{
+                let trashed=model.lifetime.filter(\.trashed)
+                let bytes=byteText(knownVolume(model.lifetime))
+                let trashSize=trashed.contains{$0.trashBytes==nil} ? String(format:L("partial_size"),bytes):bytes
+                Text(index==1 ? model.lifetime.filter(\.sorted).count.formatted():index==2 ? "\(model.pending.count) / "+queueSize(model.pending):"\(trashed.count) / "+trashSize).font(.subheadline.monospacedDigit()).multilineTextAlignment(.center)
+            }
+        }
     }
 }
 struct HomeView:View{
@@ -178,7 +211,7 @@ struct HomeView:View{
                 SummaryView(model:model).padding(.bottom,6)
                 Button{
                     model.start(Catalog(id:"shuffle/"+model.scope.rawValue,titleKey:"shuffle",assets:model.scoped),shuffle:true)
-                }label:{HStack{AppIcon(mark:.shuffle,label:L("shuffle"));Text(L("shuffle"))}.frame(maxWidth:.infinity).padding(6)}.buttonStyle(.bordered)
+                }label:{HStack(spacing:8){AppIcon(mark:.shuffle,label:L("shuffle"));Text(L("shuffle"))}.frame(maxWidth:.infinity).padding(6)}.buttonStyle(.bordered)
                 HStack{
                     Button{analysis(false)}label:{HStack(spacing:8){AppIcon(mark:.series,label:L("series"));Text(L("series"))}.frame(maxWidth:.infinity)}.buttonStyle(.bordered)
                     Button{analysis(true)}label:{HStack(spacing:8){AppIcon(mark:.duplicates,label:L("duplicates"));Text(L("duplicates"))}.frame(maxWidth:.infinity)}.buttonStyle(.bordered)
@@ -269,25 +302,49 @@ struct HomeView:View{
         }
     }
 }
+private func usefulVideoThumbnail(_ image:UIImage)->Bool{
+    guard let cg=image.cgImage else{return false}
+    var pixels=[UInt8](repeating:0,count:8*8*4)
+    let drawn=pixels.withUnsafeMutableBytes{(raw:UnsafeMutableRawBufferPointer)->Bool in
+        guard let context=CGContext(data:raw.baseAddress,width:8,height:8,bitsPerComponent:8,bytesPerRow:32,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{return false}
+        context.draw(cg,in:CGRect(x:0,y:0,width:8,height:8));return true
+    }
+    return drawn && stride(from:0,to:pixels.count,by:4).contains{Int(pixels[$0])+Int(pixels[$0+1])+Int(pixels[$0+2])>36}
+}
 struct PhotoThumbnail:View{
     let id:String;let library:PhotoLibrary
     var revision:Int64?=nil
     @State var image:UIImage?
     @State var request:PHImageRequestID?
     @State private var requestToken=UUID()
+    @State private var videoRequest:PHImageRequestID?
+    @State private var fallbackStarted=false
+    @State private var isVideo=false
     var body:some View{
         GeometryReader{geo in
             ZStack{
                 Color.primary.opacity(0.05)
                 if let image{Image(uiImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()}
+                else if isVideo{Image(systemName:"video").font(.title2).foregroundStyle(.secondary).accessibilityLabel(L("preview"))}
                 else{AppIcon(mark:.empty,label:L("preview"))}
             }
         }.task(id:id+":"+String(revision ?? 0)){
             requestToken=UUID();let token=requestToken
             if let request{library.imageManager.cancelImageRequest(request)}
-            image=nil
-            request=library.image(id:id,target:CGSize(width:300,height:300),network:false){image,_,_ in if requestToken==token,let image{self.image=image}}
-        }.onDisappear{requestToken=UUID();if let request{library.imageManager.cancelImageRequest(request)}}
+            if let videoRequest{library.imageManager.cancelImageRequest(videoRequest)}
+            image=nil;fallbackStarted=false;isVideo=library.asset(id)?.mediaType == .video
+            request=library.image(id:id,target:CGSize(width:300,height:300),network:false){candidate,degraded,_ in
+                guard requestToken==token else{return}
+                if let candidate, !isVideo || usefulVideoThumbnail(candidate){self.image=candidate}
+                else if !degraded && isVideo && self.image==nil && !fallbackStarted{
+                    fallbackStarted=true
+                    videoRequest=library.videoPreview(id:id){fallback in
+                        guard requestToken==token,self.image==nil,let fallback,usefulVideoThumbnail(fallback) else{return}
+                        self.image=fallback
+                    }
+                }
+            }
+        }.onDisappear{requestToken=UUID();if let request{library.imageManager.cancelImageRequest(request)};if let videoRequest{library.imageManager.cancelImageRequest(videoRequest)}}
     }
 }
 struct Viewer:View{
@@ -320,8 +377,8 @@ struct Viewer:View{
                 GeometryReader{geo in
                     ZStack{
                         FullPhoto(row:row,model:model,end:{if model.preferences.autoAdvance{model.action(.skip)}},zoomChanged:{mediaZoom=$0})
-                            .id(row.id)
-                            .task(id:row.id){await model.resolveSize(row)}
+                            .id(row.id+":"+String(row.revised ?? 0))
+                            .task(id:row.id+":"+String(row.revised ?? 0)){await model.resolveSize(row)}
                             .offset(translation)
                             .rotationEffect(.degrees(reduceMotion ? 0:translation.width/45))
                              .gesture(DragGesture(minimumDistance:16).updating($translation){value,state,_ in if mediaZoom<=1{state=value.translation}}.onEnded{value in
@@ -644,12 +701,8 @@ struct TrashView:View{
         VStack(spacing:8){
             if model.pending.isEmpty{Text(L("no_pending")).frame(maxWidth:.infinity).padding(.top,16);Spacer()}
             else{
-                HStack{
-                    let photos=model.pending.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
-                    Metric(number:photos.formatted(),label:L("photos"))
-                    Metric(number:(model.pending.count-photos).formatted(),label:L("videos"))
-                    Metric(number:queueSize(model.pending),label:L("total_size"))
-                }
+                let photos=model.pending.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
+                AlignedMetrics(values:[photos.formatted(),(model.pending.count-photos).formatted(),queueSize(model.pending)],labels:[L("photos"),L("videos"),L("total_size")])
                 HStack{
                     Menu{
                         Button(L("all_dates")){selectedPeriod=nil}
@@ -677,7 +730,8 @@ struct TrashView:View{
                 Button{model.trash(selection)}label:{Text(trashLabel).foregroundStyle(.white).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent).tint(.red).disabled(model.busy||selection.isEmpty||selection.contains{!$0.present})
             }
         }.padding(.horizontal,16)
-        .onChange(of:model.pending.map(\.id)){ids in selected.formIntersection(ids)}
+        .onChange(of:model.pending.map(\.id)){ids in selected.formIntersection(ids);if let targets=returning{let valid=targets.intersection(ids);returning=valid.isEmpty ? nil:valid}}
+        .onChange(of:groups.map(\.0)){periods in if let selectedPeriod,!periods.contains(selectedPeriod){self.selectedPeriod=nil}}
         .sheet(isPresented:Binding(get:{returning != nil},set:{if !$0{returning=nil}})){
             if let ids=returning{
                 VStack(spacing:16){
@@ -707,7 +761,7 @@ struct Statistics:View{
             Metric(number:model.catalogCompletions.formatted(),label:L("completed_catalogs"))
             if model.preferences.achievements{Metric(number:model.unlocked.count.formatted(),label:L("achievements"))}
             HStack{Metric(number:model.lifetime.filter{$0.sorted && ($0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue)}.count.formatted(),label:L("sorted_photos"));Metric(number:model.lifetime.filter{$0.sorted && ($0.kind==MediaKind.video.rawValue||$0.kind==MediaKind.screenRecording.rawValue)}.count.formatted(),label:L("sorted_videos"))}
-        }.padding()}
+        }}
     }
 }
 struct PracticeCard:View{
@@ -763,6 +817,35 @@ struct GuideView:View{
         }}
     }
 }
+private struct BalancedAchievementLayout:Layout{
+    let minimum:CGFloat
+    private func geometry(_ width:CGFloat,_ views:Subviews)->(CGFloat,Int,[CGFloat]){
+        let columns=max(1,Int((width+8)/(minimum+8)))
+        let cell=(width-CGFloat(columns-1)*8)/CGFloat(columns)
+        let heights=stride(from:0,to:views.count,by:columns).map{start in
+            (start..<min(start+columns,views.count)).map{views[$0].sizeThatFits(.init(width:cell,height:nil)).height}.max() ?? 0
+        }
+        return (cell,columns,heights)
+    }
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ())->CGSize{
+        let width=proposal.width.flatMap{$0.isFinite ? $0:nil} ?? minimum
+        let (_,_,heights)=geometry(width,subviews)
+        return CGSize(width:width,height:heights.reduce(0,+)+CGFloat(max(0,heights.count-1))*8)
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout ()){
+        let (cell,columns,heights)=geometry(bounds.width,subviews)
+        var y=bounds.minY
+        for (row,height) in heights.enumerated(){
+            let start=row*columns,count=min(columns,subviews.count-start)
+            var x=bounds.midX-(CGFloat(count)*cell+CGFloat(count-1)*8)/2
+            for index in start..<start+count{
+                subviews[index].place(at:CGPoint(x:x,y:y),anchor:.topLeading,proposal:.init(width:cell,height:height))
+                x+=cell+8
+            }
+            y+=height+8
+        }
+    }
+}
 struct AchievementsView:View{
     @ObservedObject var model:AppModel
     @Environment(\.dynamicTypeSize) var typeSize
@@ -772,7 +855,7 @@ struct AchievementsView:View{
             else if model.unlocked.count==1,let key=model.unlocked.first{
                 card(key).frame(maxWidth:180).frame(maxWidth:.infinity)
             }else{
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 175:140))],spacing:8){
+                BalancedAchievementLayout(minimum:typeSize.isAccessibilitySize ? 175:140){
                     ForEach(model.unlocked.sorted(),id:\.self){key in card(key)}
                 }
             }
@@ -785,7 +868,7 @@ struct AchievementsView:View{
         return VStack(spacing:6){
             AppIcon(mark:.award,label:L(label),color:.accentColor)
             Metric(number:label=="volume" ? byteText(number):number.formatted(),label:L(label))
-        }.frame(maxWidth:.infinity,minHeight:112).padding(10).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+        }.frame(maxWidth:.infinity,minHeight:112,maxHeight:.infinity).padding(10).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
     }
 }
 private struct SwipeFeedback:View{

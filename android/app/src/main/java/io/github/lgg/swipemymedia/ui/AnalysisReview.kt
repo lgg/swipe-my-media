@@ -75,10 +75,7 @@ import kotlinx.coroutines.launch
                     val extras=currentGroups.flatMap{(g,items)->items.filter{it.id!=g.suggested.id}}
                     Card(Modifier.fillMaxWidth()){
                         Column(Modifier.fillMaxWidth().padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                            Row(Modifier.fillMaxWidth()){
-                                Metric(currentGroups.size.toString(),stringResource(R.string.duplicate_groups),Modifier.weight(1f))
-                                Metric(queueSize(extras),stringResource(R.string.extra_copies),Modifier.weight(1f))
-                            }
+                            AlignedMetricRow(listOf(0,1),{index->Text(if(index==0)currentGroups.size.toString()else queueSize(extras),style=MaterialTheme.typography.titleMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)},{index->Text(stringResource(if(index==0)R.string.duplicate_groups else R.string.extra_copies),style=MaterialTheme.typography.labelSmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)})
                             Button({selected=currentGroups.flatMap{(group,items)->items.filter{it.id!=group.suggested.id&&it.id in validIDs}.map{it.id}}.toSet()},modifier=Modifier.fillMaxWidth(),enabled=!submitting){Text(stringResource(R.string.auto_select_extra))}
                             Text(stringResource(R.string.auto_select_explanation),style=MaterialTheme.typography.bodySmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                         }

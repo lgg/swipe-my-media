@@ -46,10 +46,7 @@ struct AnalysisView:View {
                         if groups.isEmpty{Text(L("no_groups")).onAppear{selected.removeAll()}}
                         else{
                         VStack(spacing:8){
-                            HStack{
-                                Metric(number:groups.count.formatted(),label:L("duplicate_groups"))
-                                Metric(number:queueSize(extras),label:L("extra_copies"))
-                            }
+                            AlignedMetrics(values:[groups.count.formatted(),queueSize(extras)],labels:[L("duplicate_groups"),L("extra_copies")])
                             Button{selected=Set(extras.filter{$0.decision != Decision.pending.rawValue}.map(\.id))}label:{Text(L("auto_select_extra")).multilineTextAlignment(.center).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent)
                             Text(L("auto_select_explanation")).font(.caption).multilineTextAlignment(.center)
                         }.padding(12).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
