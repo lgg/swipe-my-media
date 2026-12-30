@@ -11,6 +11,7 @@ from generate_release_metadata import BASE, digest, generate, normalize
 from verification_provenance import collect_verified, required_jobs, native_artifact
 from component_inputs import COMPONENTS, fingerprints_at, affected
 from release_plan import resolve, version_at
+from release_scope import recovery_source, read_json_at, changed_paths, require_scope
 from site_publication import preserve_website, write_manifest
 
 REPO=os.environ.get("GITHUB_REPOSITORY","")
@@ -50,10 +51,16 @@ def main():
         raise ValueError("Untrusted or unsuccessful verification")
     sha=run["head_sha"]
     git("fetch","origin",sha)
-    tree=git("rev-parse","HEAD^{tree}")
+    head=git("rev-parse","HEAD")
+    source=os.environ.get("PROMOTION_SOURCE_SHA") or head
+    if source!=head:
+        requested=os.environ["PROMOTE_SCOPE"].split(",")
+        if recovery_source(head,run_id,requested)!=source:raise ValueError("Invalid recovered source")
+    tree=git("rev-parse",source+"^{tree}")
     if tree!=git("rev-parse",sha+"^{tree}"): raise ValueError("Verified source tree differs from master")
     plan,provenance=collect_verified(run_id,sha,tree)
-    intent=json.loads(Path("release-intent.json").read_text())
+    intent=read_json_at(source,"release-intent.json")
+    require_scope(intent,changed_paths(intent["base"],source))
     if sorted(intent["publish"])!=plan["publish"] or intent.get("tag")!=plan["tag"] or intent["base"]!=plan["base"]:
         raise ValueError("Publication intent differs")
     if not plan["publish"] or os.environ.get("PROMOTE_SCOPE")!=",".join(plan["publish"]):
@@ -150,13 +157,13 @@ def main():
             present=verify_existing_assets(prior,expected,artifacts,Path("existing"),
                 lambda name,target:gh("release","download",tag,"--dir",str(target),"--pattern",name))
             if prior["draft"]:
-                if prior["target_commitish"]!=os.environ["GITHUB_SHA"] and not remote:
+                if prior["target_commitish"]!=source and not remote:
                     raise ValueError("Draft targets a different commit")
                 for name in sorted(expected-present):
                     gh("release","upload",tag,str(artifacts/name))
                 gh("release","edit",tag,"--draft=false","--latest="+("true" if "android" in native else "false"))
         else:
-            gh("release","create",tag,"--draft","--target",os.environ["GITHUB_SHA"],"--title","Swipe My Media "+tag,"--notes","Verified "+", ".join(native)+" release",*[str(artifacts/name) for name in sorted(expected)])
+            gh("release","create",tag,"--draft","--target",source,"--title","Swipe My Media "+tag,"--notes","Verified "+", ".join(native)+" release",*[str(artifacts/name) for name in sorted(expected)])
             gh("release","edit",tag,"--draft=false","--latest="+("true" if "android" in native else "false"))
     Path("publication-plan.json").write_text(json.dumps({**plan,"artifact_proofs":provenance}))
     with open(os.environ["GITHUB_OUTPUT"],"a") as out:

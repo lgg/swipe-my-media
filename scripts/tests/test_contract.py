@@ -111,7 +111,7 @@ class ContractTests(unittest.TestCase):
         self.assertNotIn("assembleRelease", release)
         self.assertNotIn("xcodebuild build", release)
         self.assertIn("Published checksum mismatch", verification)
-        self.assertIn("needs: [promote, verify-publication]", release)
+        self.assertIn("needs: [promote, verify-publication, route]", release)
         self.assertIn("Branch changed; refusing to delete unverified work", release)
         self.assertIn("Expected a stable public release", verification)
 

@@ -1,9 +1,5 @@
 {
-  "base": "d40027f110c79d8552717d0cf08ec4e78c5e144b",
-  "publish": [
-    "android",
-    "ios",
-    "website"
-  ],
-  "tag": "v1.1.0"
+  "base": "b49ccd414435a8398b4de085abe37aca691aaa04",
+  "publish": [],
+  "tag": null
 }
