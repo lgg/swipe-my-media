@@ -6,6 +6,9 @@ data class DuplicateGroup(val digest:String,val items:List<Candidate>){
     val extraBytes:Long? get()=suggested.bytes?.let{it*(items.size-1L)}
 }
 object AnalysisRules {
+    /** Warn only about affected groups where every known copy is selected or already unavailable/queued. */
+    fun losesAllCopies(groups:List<DuplicateGroup>,selected:Set<String>,surviving:Set<String>):Boolean =
+        groups.any{group->group.items.any{it.id in selected}&&group.items.none{it.id in surviving&&it.id !in selected}}
     fun duplicateCandidates(assets:List<Candidate>)=assets.filter{it.bytes!=null&&it.bytes>0}.groupBy{Pair(it.bytes,it.kind==Kind.VIDEO||it.kind==Kind.SCREEN_RECORDING)}.values.filter{it.size>1}
     fun exactGroups(candidates:List<Candidate>,hashes:Map<String,String>):List<DuplicateGroup> =
         candidates.filter{!hashes[it.id].isNullOrEmpty()}.groupBy{Pair(it.bytes,hashes.getValue(it.id))}

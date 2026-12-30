@@ -118,7 +118,7 @@ struct AnalysisView:View {
             scanning=false
         }
         .fullScreenCover(item:$preview){FullscreenPreview(row:$0,model:model)}
-        .alert(L(duplicates ? (exact.contains{group in group.items.contains(where:{selected.contains($0.id)}) && group.items.allSatisfy{item in selected.contains(item.id)||model.rows.first(where:{$0.id==item.id}).map{!$0.present||$0.decision==Decision.pending.rawValue||$0.revised != (revisions[item.id] ?? nil)} != false}} ? "no_survivor":"add_deletion_queue"):"duel_confirm"),isPresented:$confirm){
+        .alert(L(duplicates ? (AnalysisRules.losesAllCopies(exact,selected:selected,surviving:Set(model.rows.filter{$0.present&&$0.decision != Decision.pending.rawValue&&$0.revised==(revisions[$0.id] ?? nil)}.map(\.id))) ? "no_survivor":"add_deletion_queue"):"duel_confirm"),isPresented:$confirm){
             Button(L("confirm")){
                 if duplicates{if model.commitAnalysis(trash:selected,keep:[],revisions:revisions){dismiss()}}
                 else if let duel{

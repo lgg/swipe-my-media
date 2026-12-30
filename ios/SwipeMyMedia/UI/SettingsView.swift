@@ -35,6 +35,11 @@ struct SettingsView:View {
     private func toggle(_ id:String,_ group:String,_ key:WritableKeyPath<Preferences,Bool>)->SettingItem {
         item(id,group){Toggle(L(id),isOn:binding(key))}
     }
+    private func explanatoryToggle(_ id:String,_ group:String,_ key:WritableKeyPath<Preferences,Bool>,_ helper:String)->SettingItem{
+        item(id,group){Toggle(isOn:binding(key)){
+            VStack(alignment:.leading,spacing:4){Text(L(id));Text(L(helper)).font(.caption).foregroundStyle(.secondary)}.padding(.trailing,12)
+        }.frame(minHeight:44)}
+    }
     private func choice<T:Hashable>(_ id:String,_ group:String,_ key:WritableKeyPath<Preferences,T>,_ values:[T],_ label:@escaping(T)->String)->SettingItem{
         item(id,group){LabeledChoice(title:L(id),selection:binding(key),values:values,label:label)}
     }
@@ -67,10 +72,10 @@ struct SettingsView:View {
         rows.append(choice("catalog_order","sorting",\.catalogOrder,CatalogOrder.allCases){L($0.rawValue)})
         rows += [
             toggle("include_videos","sorting",\.eligibility.videos),toggle("include_screenshots","sorting",\.eligibility.screenshots),toggle("include_recordings","sorting",\.eligibility.recordings),
-            toggle("hide_completed","sorting",\.hideCompleted),toggle("action_buttons","sorting",\.actionButtons),toggle("swipe_action_labels","sorting",\.swipeActionLabels),item("haptics","sorting"){VStack(alignment:.leading,spacing:4){Toggle(L("haptics"),isOn:binding(\.haptics));Text(L("haptics_helper")).font(.caption).foregroundStyle(.secondary)}},toggle("confirm_individual_returns","sorting",\.confirmIndividualReturns),
-            toggle("show_progress","playback",\.progress),toggle("show_date","playback",\.creationDate),toggle("show_size","playback",\.fileSize),toggle("show_filename","playback",\.filename),item("availability","playback"){VStack(alignment:.leading){Toggle(L("availability"),isOn:binding(\.availability));Text(L("availability_explanation")).font(.caption).foregroundStyle(.secondary)}},
-            toggle("autoplay","playback",\.autoplay),toggle("audio","playback",\.audio),toggle("loop","playback",\.loop),item("always_scrubber","playback"){VStack(alignment:.leading){Toggle(L("always_scrubber"),isOn:binding(\.alwaysScrubber));Text(L("scrubber_explanation")).font(.caption).foregroundStyle(.secondary)}},item("auto_advance","playback"){VStack(alignment:.leading){Toggle(L("auto_advance"),isOn:binding(\.autoAdvance));Text(L("auto_advance_explanation")).font(.caption).foregroundStyle(.secondary)}},
-            item("quick_albums","album_favorites"){VStack(alignment:.leading,spacing:4){Toggle(L("quick_albums"),isOn:binding(\.quickAlbums));Text(L("quick_albums_helper")).font(.caption).foregroundStyle(.secondary)}},toggle("system_favorites","album_favorites",\.systemFavorites),item("favorite_counts","album_favorites"){VStack(alignment:.leading,spacing:4){Toggle(L("favorite_counts"),isOn:binding(\.favoriteCounts));Text(L("favorite_counts_helper")).font(.caption).foregroundStyle(.secondary)}},
+            toggle("hide_completed","sorting",\.hideCompleted),toggle("action_buttons","sorting",\.actionButtons),toggle("swipe_action_labels","sorting",\.swipeActionLabels),explanatoryToggle("haptics","sorting",\.haptics,"haptics_helper"),toggle("confirm_individual_returns","sorting",\.confirmIndividualReturns),
+            toggle("show_progress","playback",\.progress),toggle("show_date","playback",\.creationDate),toggle("show_size","playback",\.fileSize),toggle("show_filename","playback",\.filename),explanatoryToggle("availability","playback",\.availability,"availability_explanation"),
+            toggle("autoplay","playback",\.autoplay),toggle("audio","playback",\.audio),toggle("loop","playback",\.loop),explanatoryToggle("always_scrubber","playback",\.alwaysScrubber,"scrubber_explanation"),explanatoryToggle("auto_advance","playback",\.autoAdvance,"auto_advance_explanation"),
+            explanatoryToggle("quick_albums","album_favorites",\.quickAlbums,"quick_albums_helper"),toggle("system_favorites","album_favorites",\.systemFavorites),explanatoryToggle("favorite_counts","album_favorites",\.favoriteCounts,"favorite_counts_helper"),
             choice("album_order","album_favorites",\.albumOrder,AlbumOrder.allCases){L($0.rawValue)},
             toggle("achievement_display","achievements",\.achievements),toggle("achievement_animations","achievements",\.achievementAnimation),toggle("congratulations","achievements",\.congratulations)
         ]

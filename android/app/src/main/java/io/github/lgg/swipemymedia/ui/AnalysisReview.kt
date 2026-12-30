@@ -128,7 +128,7 @@ import kotlinx.coroutines.launch
         }
     }
     preview?.let{id->known[id]?.let{row->FullscreenPreview(row,c){preview=null}}}
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(if(duplicates){if(exact.any{group->group.items.any{it.id in selected}&&group.items.all{it.id in selected||known[it.id]?.decision==Decision.PENDING.name||known[it.id]?.present!=true||known[it.id]?.revised!=revisions[it.id]}})R.string.no_survivor else R.string.add_deletion_queue}else R.string.duel_confirm))},confirmButton={TextButton({
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},text={Text(stringResource(if(duplicates){if(AnalysisRules.losesAllCopies(exact,selected,known.values.filter{it.present&&it.decision!=Decision.PENDING.name&&it.revised==revisions[it.id]}.map{it.id}.toSet()))R.string.no_survivor else R.string.add_deletion_queue}else R.string.duel_confirm))},confirmButton={TextButton({
         confirm=false;submitting=true
         scope.launch{
             try{

@@ -392,3 +392,5 @@
 "favorite_counts_helper" = "Mark a media item as sorted when adding it to favorites";
 "shuffle_helper" = "Limits apply to Shuffle sessions; 0 = unlimited";
 "version_label" = "version %1$@";
+
+"keywords_about" = "Send feedback Star on GitHub created by lgg version Swipe My Media";

@@ -48,7 +48,7 @@ class MediaStoreLibrary(private val context: Context) {
                 MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
             val cursor = resolver.query(uri,projection,where,args,"${MC._ID} ASC") ?: error("Media index unavailable")
             cursor.use {
-                discovered+=it.count;onDiscovered(discovered)
+                discovered+=it.count;onDiscovered(if(volumes.size==1)discovered else 0)
                 val batch=ArrayList<AssetRow>(256)
                 while(it.moveToNext()) {
                     coroutineContext.ensureActive()

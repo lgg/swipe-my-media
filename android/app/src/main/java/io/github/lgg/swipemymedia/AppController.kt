@@ -172,6 +172,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
                     withContext(Dispatchers.Main){indexed=count;if(changed>0&&!indexFull){indexHide?.cancel();indexStatus=true;indexDone=false}}
                 }
                 if(generation!=accessGeneration||currentSource!=source)return@launch
+                val potentiallyMissing=ArrayList<AssetRow>()
                 for(id in previous.keys-seen){
                     ensureActive()
                     if(generation!=accessGeneration)return@launch
@@ -179,8 +180,22 @@ class AppController(application: Application,private val savedState:SavedStateHa
                     if(permissionSnapshot.canVerifyMissing(Kind.entries.firstOrNull{it.name==old.kind})&&library.volumeAvailable(old.id.substringBefore(':'))){
                         val observed=library.observeAsset(old)
                         if(generation!=accessGeneration)return@launch
+                        if(!observed.exists){potentiallyMissing.add(old);continue}
                         if(state.reconcileMissing(id,observed.exists,observed.trashed,observed.path,observed.hidden,true)){changed++;indexHide?.cancel();indexStatus=true;indexDone=false}
                     }else state.reconcileMissing(id,false,false,null,false,false)
+                }
+                // Screenshot editors can replace a row between the collection snapshot and a direct lookup.
+                // Recheck absence after the provider has settled before invalidating decisions/history.
+                if(potentiallyMissing.isNotEmpty()){
+                    delay(350)
+                    for(old in potentiallyMissing){
+                        ensureActive();if(generation!=accessGeneration)return@launch
+                        if(!library.volumeAvailable(old.id.substringBefore(':'))){state.reconcileMissing(old.id,false,false,null,false,false);continue}
+                        val observed=library.observeAsset(old)
+                        if(generation!=accessGeneration)return@launch
+                        if(observed.exists&&!observed.hidden&&!observed.trashed)refreshGate.defer()
+                        if(state.reconcileMissing(old.id,observed.exists,observed.trashed,observed.path,observed.hidden,true)){changed++;indexHide?.cancel();indexStatus=true;indexDone=false}
+                    }
                 }
                 scanComplete=generation==accessGeneration&&hasAccess
                 indexChecked=scanComplete&&mediaAccessState==MediaAccessState.FULL

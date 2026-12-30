@@ -160,4 +160,13 @@ final class LibraryDatabaseTests:XCTestCase {
         XCTAssertEqual(try store.history().count,2)
         XCTAssertEqual(try store.assets().count,7000)
     }
+    func testRepeatedMissingReconciliationIsNotMeaningfulWork()throws{
+        let store=try LibraryDatabase(path:":memory:"),item=sample()
+        try store.reconcile([item]);try store.commit(item.id,action:.trash)
+        XCTAssertEqual(try store.reconcileMissing([item.id],hidden:[item.id],fullAccess:true),1)
+        XCTAssertEqual(try store.reconcileMissing([item.id],hidden:[item.id],fullAccess:true),0)
+        XCTAssertEqual(try store.pending().first?.decision,Decision.pending.rawValue)
+        XCTAssertEqual(try store.reconcile([item]),1)
+        XCTAssertEqual(try store.pending().first?.decision,Decision.pending.rawValue)
+    }
 }

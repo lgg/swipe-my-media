@@ -213,4 +213,12 @@ class MediaRulesTest {
         assertEquals(moved,moved.setSection(Section.GUIDE,false).setSection(Section.GUIDE,true))
         assertTrue(moved.swipeActionLabels)
     }
+    @Test fun duplicateWarningConsidersQueuedCopiesAndOnlyAffectedGroups(){
+        fun candidate(id:String)=Candidate(id,100,Kind.PHOTO,null,null,false)
+        val a=DuplicateGroup("a",listOf(candidate("a1"),candidate("a2")))
+        val b=DuplicateGroup("b",listOf(candidate("b1"),candidate("b2")))
+        assertTrue(AnalysisRules.losesAllCopies(listOf(a,b),setOf("a1"),setOf("a1")))
+        assertFalse(AnalysisRules.losesAllCopies(listOf(a,b),setOf("a1"),setOf("a1","a2")))
+        assertFalse(AnalysisRules.losesAllCopies(listOf(a,b),emptySet(),emptySet()))
+    }
 }

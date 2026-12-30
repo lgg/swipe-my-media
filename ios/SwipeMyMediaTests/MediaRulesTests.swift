@@ -227,4 +227,12 @@ final class MediaRulesTests: XCTestCase {
             XCTAssertEqual(Catalogs.ordered(after,order:.random).map(\.id),Catalogs.ordered(after,order:.random).map(\.id))
         }
     }
+    func testDuplicateWarningConsidersQueuedCopiesAndOnlyAffectedGroups(){
+        func candidate(_ id:String)->Candidate{Candidate(id:id,bytes:100,kind:.photo,created:nil,added:nil,favorite:false,albumMemberships:0)}
+        let a=DuplicateGroup(digest:"a",items:[candidate("a1"),candidate("a2")])
+        let b=DuplicateGroup(digest:"b",items:[candidate("b1"),candidate("b2")])
+        XCTAssertTrue(AnalysisRules.losesAllCopies([a,b],selected:["a1"],surviving:["a1"]))
+        XCTAssertFalse(AnalysisRules.losesAllCopies([a,b],selected:["a1"],surviving:["a1","a2"]))
+        XCTAssertFalse(AnalysisRules.losesAllCopies([a,b],selected:[],surviving:[]))
+    }
 }

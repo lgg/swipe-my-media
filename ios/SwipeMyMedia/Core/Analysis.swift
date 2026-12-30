@@ -23,6 +23,9 @@ struct DuplicateGroup:Identifiable {
     var extraBytes:Int64?{suggested.bytes.map{$0*Int64(items.count-1)}}
 }
 enum AnalysisRules{
+    static func losesAllCopies(_ groups:[DuplicateGroup],selected:Set<String>,surviving:Set<String>)->Bool{
+        groups.contains{group in group.items.contains{selected.contains($0.id)} && !group.items.contains{surviving.contains($0.id) && !selected.contains($0.id)}}
+    }
     // Hash only dated still images with another eligible image at most 15 seconds away.
     static func eligibleSeriesCandidates(_ all: [Candidate]) -> [Candidate] {
         let datedPhotos: [Candidate] = all.filter { item in

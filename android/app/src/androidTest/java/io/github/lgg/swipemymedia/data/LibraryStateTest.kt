@@ -102,4 +102,14 @@ class LibraryStateTest {
         assertFalse(state.dao.queue("cat").single().reviewed)
         assertEquals(Decision.UNSORTED.name,state.dao.asset(row().id)?.decision)
     }
+    @Test fun repeatedMissingReconciliationIsNotMeaningfulWork()=runBlocking{
+        val item=row()
+        state.reconcile(listOf(item))
+        state.commit(item.id,Action.TRASH)
+        assertTrue(state.reconcileMissing(item.id,true,false,item.source,true,true))
+        assertFalse(state.reconcileMissing(item.id,true,false,item.source,true,true))
+        assertEquals(Decision.PENDING.name,state.dao.asset(item.id)?.decision)
+        assertEquals(1,state.reconcile(listOf(item)))
+        assertEquals(Decision.PENDING.name,state.dao.asset(item.id)?.decision)
+    }
 }

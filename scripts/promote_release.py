@@ -9,7 +9,7 @@ import plistlib
 from pathlib import Path
 from generate_release_metadata import BASE, digest, generate, normalize
 
-REPO=os.environ["GITHUB_REPOSITORY"]
+REPO=os.environ.get("GITHUB_REPOSITORY","")
 NAMES={"android":"SwipeMyMedia-android.apk","ios":"SwipeMyMedia-ios.ipa"}
 def gh(*args):
     return subprocess.check_output(["gh",*args,"--repo",REPO],text=True)
@@ -20,6 +20,32 @@ def git(*args):
 def fetch(name,destination):
     with urllib.request.urlopen(BASE+name,timeout=30) as response:
         destination.write_bytes(response.read())
+
+def required_jobs(plan,sha,attempts):
+    """Reuse successful jobs only when the exact job, SHA and attempt are known."""
+    latest={}
+    for attempt,jobs in sorted(attempts.items()):
+        for job in jobs:
+            name=job["name"]
+            if job.get("head_sha")!=sha:
+                raise ValueError("Mixed job revision")
+            # An omitted prior successful job is retained; an explicit skipped or
+            # failed execution of a required job does not authorize promotion.
+            latest[name]=(attempt,job)
+    for name in set(["plan","shared",*plan["checks"]]):
+        attempt,job=latest.get(name,(0,{}))
+        if job.get("conclusion")!="success":
+            raise ValueError("Required job not successfully verified: "+name)
+    if plan["run_attempt"]!=latest["plan"][0]:
+        raise ValueError("Plan artifact attempt mismatch")
+    return latest
+
+def check_artifact_provenance(root,platform,sha,tree,attempt):
+    for kind,expected in (("sha",sha),("tree",tree)):
+        if (root/f"{platform}-{kind}.txt").read_text().strip()!=expected:
+            raise ValueError("Artifact revision mismatch: "+kind)
+    if int((root/f"{platform}-attempt.txt").read_text())!=attempt:
+        raise ValueError("Artifact job attempt mismatch")
 
 def main():
     run_id=os.environ["RUN_ID"]
@@ -40,33 +66,21 @@ def main():
         raise ValueError("Publication intent differs")
     if not plan["publish"] or os.environ.get("PROMOTE_SCOPE")!=",".join(plan["publish"]):
         raise ValueError("Explicit promotion scope must match the verified intent")
-    # A failed-job retry can retain successful artifacts from earlier attempts.
-    # Record the exact attempt of the latest execution of every required job.
-    latest={}
+    attempts={}
     for attempt in range(1,int(run["run_attempt"])+1):
-        page=1
+        page=1;attempts[attempt]=[]
         while True:
             batch=api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page={page}")["jobs"]
-            for job in batch:
-                latest[job["name"]]=(attempt,job)
+            attempts[attempt]+=batch
             if len(batch)<100: break
             page+=1
-    for name in set(["plan","shared",*plan["checks"]]):
-        attempt,job=latest.get(name,(0,{}))
-        if job.get("conclusion")!="success" or job.get("head_sha")!=sha:
-            raise ValueError("Required job not successfully verified: "+name)
-    if plan["run_attempt"]!=latest["plan"][0]:
-        raise ValueError("Plan artifact attempt mismatch")
+    latest=required_jobs(plan,sha,attempts)
     artifacts=Path("artifacts");artifacts.mkdir()
     native=sorted(set(plan["publish"]) & NAMES.keys())
     for platform in native:
         out=Path(platform+"-verified")
         gh("run","download",run_id,"-n",platform+"-verified","-D",str(out))
-        for kind,expected in (("sha",sha),("tree",tree)):
-            if (out/f"{platform}-{kind}.txt").read_text().strip()!=expected:
-                raise ValueError("Artifact revision mismatch: "+kind)
-        if int((out/f"{platform}-attempt.txt").read_text())!=latest[platform][0]:
-            raise ValueError("Artifact job attempt mismatch")
+        check_artifact_provenance(out,platform,sha,tree,latest[platform][0])
         package=out/NAMES[platform]
         if digest(package)!=(out/f"{platform}-hash.txt").read_text().strip(): raise ValueError("Artifact digest mismatch")
         if platform=="android":
