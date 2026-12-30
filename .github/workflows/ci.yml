@@ -1,16 +1,53 @@
 name: Native verification
 on:
-  # This single release branch is enabled only for the final native verification.
+  # Push only the audited final revision to a verify/ branch.
   push:
-    branches: [fix/v1.0.4]
+    branches: ['verify/**']
   workflow_dispatch:
+    inputs:
+      prior_run_id:
+        description: Successful same-SHA verification run to expand
+        required: true
+      additional_checks:
+        description: Comma-separated newly required checks (android,ios,website)
+        required: true
 permissions:
   contents: read
+  actions: read
 concurrency:
-  group: native-verification-${{ github.sha }}
+  group: native-verification-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  plan:
+    runs-on: windows-2022
+    outputs:
+      android: ${{ steps.scope.outputs.android }}
+      ios: ${{ steps.scope.outputs.ios }}
+      website: ${{ steps.scope.outputs.website }}
+      shared: ${{ steps.scope.outputs.shared }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate release intent, impact and reuse
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIOR_RUN_ID: ${{ inputs.prior_run_id }}
+          ADDITIONAL_CHECKS: ${{ inputs.additional_checks }}
+        run: python scripts/release_plan.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verification-plan
+          path: verification-plan.json
+          overwrite: true
+          retention-days: 7
   android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -61,13 +98,19 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $actual = ($cert | Select-String 'Signer #1 certificate SHA-256 digest: (.*)').Matches[0].Groups[1].Value.Trim().Replace(':','').ToLowerInvariant()
             if ($actual -notmatch '^[a-f0-9]{64}$') { throw 'Signing certificate could not be verified' }
-            $previous = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --limit 1 --json tagName | ConvertFrom-Json
+            $releases = gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $allReleases = @(foreach ($page in $releases) { foreach ($release in $page) { $release } })
+            $previous = @($allReleases | Where-Object { !$_.draft -and !$_.prerelease -and $_.tag_name -match '^v\d+\.\d+\.\d+$' -and $_.assets.name -contains 'SwipeMyMedia-android.apk' } | Sort-Object published_at -Descending)
             if ($previous.Count -gt 0) {
               $priorDir=Join-Path $env:RUNNER_TEMP 'previous-release'
               New-Item -ItemType Directory -Force $priorDir | Out-Null
-              gh release download $previous[0].tagName --repo $env:GITHUB_REPOSITORY --dir $priorDir --pattern SwipeMyMedia-android.apk
+              gh release download $previous[0].tag_name --repo $env:GITHUB_REPOSITORY --dir $priorDir --pattern SwipeMyMedia-android.apk
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              gh release download $previous[0].tag_name --repo $env:GITHUB_REPOSITORY --dir $priorDir --pattern SHA256SUMS.txt
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $priorHash = (Get-FileHash "$priorDir\SwipeMyMedia-android.apk" -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ((Get-Content "$priorDir\SHA256SUMS.txt") -notcontains "$priorHash  SwipeMyMedia-android.apk") { throw 'Prior APK checksum does not match' }
               $priorCert = & "$tools\apksigner.bat" verify --print-certs "$priorDir\SwipeMyMedia-android.apk"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $priorDigest=($priorCert | Select-String 'Signer #1 certificate SHA-256 digest: (.*)').Matches[0].Groups[1].Value.Trim().Replace(':','').ToLowerInvariant()
@@ -80,8 +123,12 @@ jobs:
             $build = (Select-String -Path android/app/build.gradle.kts -Pattern 'versionCode = (\d+)').Matches[0].Groups[1].Value
             if (-not ($badging -match "package: name='io.github.lgg.swipemymedia' versionCode='$build' versionName='$version'") -or -not ($badging -match "sdkVersion:'30'")) { throw 'APK identity or version mismatch' }
             Remove-Item artifacts\aligned.apk
+            (Get-FileHash artifacts/SwipeMyMedia-android.apk -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content artifacts/android-hash.txt
+            "$version" | Set-Content artifacts/android-version.txt
+            "$build" | Set-Content artifacts/android-build.txt
             git rev-parse HEAD | Set-Content artifacts\android-sha.txt
             git rev-parse 'HEAD^{tree}' | Set-Content artifacts\android-tree.txt
+            $env:GITHUB_RUN_ATTEMPT | Set-Content artifacts/android-attempt.txt
           } finally {
             Remove-Item -Force $key -ErrorAction SilentlyContinue
           }
@@ -89,9 +136,12 @@ jobs:
         with:
           name: android-verified
           path: artifacts/
-          retention-days: 1
+          overwrite: true
+          retention-days: 7
           if-no-files-found: error
   ios:
+    needs: plan
+    if: needs.plan.outputs.ios == 'true'
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -124,15 +174,20 @@ jobs:
           cd "$RUNNER_TEMP/ipa"
           zip -qr "${GITHUB_WORKSPACE}/artifacts/SwipeMyMedia-ios.ipa" Payload
           cd "$GITHUB_WORKSPACE"
+          shasum -a 256 artifacts/SwipeMyMedia-ios.ipa | cut -d' ' -f1 > artifacts/ios-hash.txt
           git rev-parse HEAD > artifacts/ios-sha.txt
           git rev-parse 'HEAD^{tree}' > artifacts/ios-tree.txt
+          printf '%s\n' "$GITHUB_RUN_ATTEMPT" > artifacts/ios-attempt.txt
       - uses: actions/upload-artifact@v4
         with:
           name: ios-verified
           path: artifacts/
-          retention-days: 1
+          overwrite: true
+          retention-days: 7
           if-no-files-found: error
   shared:
+    needs: plan
+    if: needs.plan.outputs.shared == 'true'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -142,5 +197,11 @@ jobs:
       - name: Shared contract and metadata tests
         run: python -m unittest discover -s scripts/tests -v
 
+  website:
+    needs: plan
+    if: needs.plan.outputs.website == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
       - name: Installer deep-link behavior
         run: node scripts/tests/test_install.js

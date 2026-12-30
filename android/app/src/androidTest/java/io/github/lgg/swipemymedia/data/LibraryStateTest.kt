@@ -21,6 +21,30 @@ class LibraryStateTest {
     @After fun close(){db.close()}
     private fun row()=AssetRow("external:1","content://media/external/images/media/1","DCIM/","photo.jpg","image/jpeg",Kind.PHOTO.name,1,1,100,1)
 
+    @Test fun queueReturnDoesNotRestorePriorSortedStateOrTouchOtherFiles()=runBlocking {
+        val a=row();val b=a.copy(id="other",uri="content://media/external/images/media/2")
+        state.reconcile(listOf(a,b))
+        state.commit(a.id,Action.KEEP);state.commit(a.id,Action.TRASH);state.commit(b.id,Action.TRASH)
+        state.returnQueued(setOf(a.id,"stale"))
+        assertEquals(Decision.UNSORTED.name,state.dao.asset(a.id)?.decision)
+        assertNull(state.dao.asset(a.id)?.trashPrior)
+        assertEquals(setOf(b.id),state.dao.allPending().map{it.id}.toSet())
+        assertTrue(requireNotNull(state.dao.lifetime(a.id)).sorted)
+        assertFalse(requireNotNull(state.dao.lifetime(a.id)).trashed)
+        assertEquals(b.id,state.dao.latestHistory()?.assetId)
+    }
+    @Test fun editedScreenshotReconcileDoesNotDuplicateOrResetDecision()=runBlocking {
+        val original=row().copy(kind=Kind.SCREENSHOT.name,created=1700000000000L,revised=1)
+        state.reconcile(listOf(original));state.commit(original.id,Action.TRASH)
+        state.reconcileMissing(original.id,true,false,original.source,true,true)
+        assertEquals(Decision.PENDING.name,state.dao.asset(original.id)?.decision)
+        val edited=original.copy(revised=2,name="edited.png",bytes=300)
+        state.reconcile(listOf(edited));state.reconcile(listOf(edited))
+        assertEquals(1,state.dao.presentAssets().size)
+        assertEquals(Decision.PENDING.name,state.dao.asset(original.id)?.decision)
+        assertEquals(300L,state.dao.asset(original.id)?.bytes)
+    }
+
     @Test fun markCancelAndUndoNeverCountNativeTrash()=runBlocking {
         state.reconcile(listOf(row()))
         state.commit(row().id,Action.TRASH)
@@ -77,5 +101,15 @@ class LibraryStateTest {
         state.undoLocal(requireNotNull(state.dao.latestHistory()))
         assertFalse(state.dao.queue("cat").single().reviewed)
         assertEquals(Decision.UNSORTED.name,state.dao.asset(row().id)?.decision)
+    }
+    @Test fun repeatedMissingReconciliationIsNotMeaningfulWork()=runBlocking{
+        val item=row()
+        state.reconcile(listOf(item))
+        state.commit(item.id,Action.TRASH)
+        assertTrue(state.reconcileMissing(item.id,true,false,item.source,true,true))
+        assertFalse(state.reconcileMissing(item.id,true,false,item.source,true,true))
+        assertEquals(Decision.PENDING.name,state.dao.asset(item.id)?.decision)
+        assertEquals(1,state.reconcile(listOf(item)))
+        assertEquals(Decision.PENDING.name,state.dao.asset(item.id)?.decision)
     }
 }

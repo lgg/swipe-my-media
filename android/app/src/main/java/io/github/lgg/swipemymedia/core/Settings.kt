@@ -78,6 +78,7 @@ data class Preferences(
     val alwaysScrubber: Boolean = false,
     val autoAdvance: Boolean = false,
     val haptics: Boolean = true,
+    val confirmIndividualReturns: Boolean = true,
     val achievements: Boolean = true,
     val achievementAnimation: Boolean = true,
     val congratulations: Boolean = true,
@@ -128,7 +129,7 @@ class PreferenceStore(context: Context) {
             .put("quickAlbums",p.quickAlbums).put("albumOrder",p.albumOrder.name).put("systemFavorites",p.systemFavorites)
             .put("favoriteCounts",p.favoriteCounts).put("autoplay",p.autoplay).put("audio",p.audio)
             .put("loop",p.loop).put("alwaysScrubber",p.alwaysScrubber).put("autoAdvance",p.autoAdvance)
-            .put("haptics",p.haptics).put("achievements",p.achievements).put("achievementAnimation",p.achievementAnimation)
+            .put("confirmIndividualReturns",p.confirmIndividualReturns).put("haptics",p.haptics).put("achievements",p.achievements).put("achievementAnimation",p.achievementAnimation)
             .put("congratulations",p.congratulations).put("stories",p.stories).put("bottomNavigation",p.bottomNavigation)
             .put("dateFormat",p.dateFormat).put("timeFormat",p.timeFormat).put("source",p.source).put("sourceVolume",p.sourceVolume).put("rememberedSources",org.json.JSONArray(p.rememberedSources)).put("recursive",p.recursive)
             .put("notificationEnabled",p.notificationEnabled).put("notificationThreshold",p.notificationThreshold)
@@ -165,7 +166,7 @@ class PreferenceStore(context: Context) {
             actionButtons=b("actionButtons",false),swipeActionLabels=b("swipeActionLabels",true),quickAlbums=b("quickAlbums",false),albumOrder=readEnum("albumOrder",defaults.albumOrder),
             systemFavorites=b("systemFavorites",true),favoriteCounts=b("favoriteCounts",false),
             autoplay=b("autoplay",true),audio=b("audio",false),loop=b("loop",true),
-            alwaysScrubber=b("alwaysScrubber",false),autoAdvance=b("autoAdvance",false),haptics=b("haptics",true),
+            alwaysScrubber=b("alwaysScrubber",false),autoAdvance=b("autoAdvance",false),haptics=b("haptics",true),confirmIndividualReturns=b("confirmIndividualReturns",true),
             achievements=b("achievements",true),achievementAnimation=b("achievementAnimation",true),
             congratulations=b("congratulations",true),stories=b("stories",true),bottomNavigation=b("bottomNavigation",true),sections=sections,
             dateFormat=j.optString("dateFormat","automatic"),timeFormat=j.optString("timeFormat","automatic"),

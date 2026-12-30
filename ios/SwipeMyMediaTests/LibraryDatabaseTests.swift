@@ -4,6 +4,28 @@ final class LibraryDatabaseTests:XCTestCase {
     private func sample(bytes:Int64=100)->AssetRow {
         AssetRow(id:"asset-1",name:"img.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:bytes,revised:1)
     }
+    func testDuplicateConfirmationCannotLoseNewlyQueuedSurvivor()throws{
+        let store=try LibraryDatabase(path:":memory:")
+        let first=sample(),second=AssetRow(id:"asset-2",name:"img2.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:100,revised:1)
+        try store.reconcile([first,second]);try store.commit(second.id,action:.trash)
+        let revisions=[first.id:first.revised,second.id:second.revised]
+        XCTAssertThrowsError(try store.commitAnalysis(trash:[first.id],keep:[],revisions:revisions,protectedGroups:[[first.id,second.id]]))
+        XCTAssertEqual(try store.assets().first{$0.id==first.id}?.decision,Decision.unsorted.rawValue)
+        try store.commitAnalysis(trash:[first.id],keep:[],revisions:revisions)
+        XCTAssertEqual(try store.assets().first{$0.id==first.id}?.decision,Decision.pending.rawValue)
+    }
+    func testQueueReturnIsNotUndoAndPreservesLifetimeAndOtherDecisions() throws {
+        let store=try LibraryDatabase(path:":memory:")
+        let first=sample()
+        let other=AssetRow(id:"asset-2",name:"img2.jpg",kind:MediaKind.photo.rawValue,created:1,added:1,bytes:100,revised:1)
+        try store.reconcile([first,other])
+        try store.commit(first.id,action:.keep);try store.commit(first.id,action:.trash);try store.commit(other.id,action:.trash)
+        try store.returnQueued([first.id,"stale"])
+        XCTAssertEqual(try store.assets().first{$0.id==first.id}?.decision,Decision.unsorted.rawValue)
+        XCTAssertEqual(try store.pending().map(\.id),[other.id])
+        let old=try XCTUnwrap(store.lifetime().first{$0.assetId==first.id})
+        XCTAssertTrue(old.sorted);XCTAssertFalse(old.trashed)
+    }
     func testTrashMarkAndUndo() throws {
         let store=try LibraryDatabase(path:":memory:")
         try store.reconcile([sample()])
@@ -147,5 +169,14 @@ final class LibraryDatabaseTests:XCTestCase {
         XCTAssertEqual(try store.pending().map(\.id),["asset-0"])
         XCTAssertEqual(try store.history().count,2)
         XCTAssertEqual(try store.assets().count,7000)
+    }
+    func testRepeatedMissingReconciliationIsNotMeaningfulWork()throws{
+        let store=try LibraryDatabase(path:":memory:"),item=sample()
+        try store.reconcile([item]);try store.commit(item.id,action:.trash)
+        XCTAssertEqual(try store.reconcileMissing([item.id],hidden:[item.id],fullAccess:true),1)
+        XCTAssertEqual(try store.reconcileMissing([item.id],hidden:[item.id],fullAccess:true),0)
+        XCTAssertEqual(try store.pending().first?.decision,Decision.pending.rawValue)
+        XCTAssertEqual(try store.reconcile([item]),1)
+        XCTAssertEqual(try store.pending().first?.decision,Decision.pending.rawValue)
     }
 }

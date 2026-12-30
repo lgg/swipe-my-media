@@ -73,6 +73,7 @@ struct Preferences: Codable {
     var alwaysScrubber = false
     var autoAdvance = false
     var haptics = true
+    var confirmIndividualReturns = true
     var achievements = true
     var achievementAnimation = true
     var congratulations = true
@@ -105,6 +106,7 @@ struct PreferenceStore {
     static func decode(_ data:Data)throws->Preferences{
         // Add only the new v1.0.2 field to existing preferences; preserve every saved value.
         guard var object=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw CocoaError(.coderInvalidValue)}
+        if object["confirmIndividualReturns"]==nil{object["confirmIndividualReturns"]=true}
         if object["swipeActionLabels"]==nil{object["swipeActionLabels"]=true}
         return try JSONDecoder().decode(Preferences.self,from:JSONSerialization.data(withJSONObject:object))
     }

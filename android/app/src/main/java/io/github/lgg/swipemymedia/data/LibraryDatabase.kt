@@ -185,7 +185,7 @@ class LibraryState(private val db: LibraryDatabase) {
         changed.size
     }
     suspend fun reconcileMissing(id:String,exists:Boolean,trashed:Boolean,path:String?,hidden:Boolean,completeAccess:Boolean)=db.withTransaction{
-        val old=dao.asset(id)?:return@withTransaction
+        val old=dao.asset(id)?:return@withTransaction false
         val row=when{
             !completeAccess -> old.copy(present=false)
             trashed -> old.copy(present=false,decision=Decision.UNSORTED.name,trashPrior=null,confirmedTrash=true)
@@ -195,7 +195,8 @@ class LibraryState(private val db: LibraryDatabase) {
             else -> old.copy(present=false)
         }
         if(row!=old)dao.upsertAsset(row)
-        if(completeAccess&&(trashed||!exists)){dao.invalidateHistory(id);dao.clearAssetQueues(id)}
+        if(row!=old&&completeAccess&&(trashed||!exists)){dao.invalidateHistory(id);dao.clearAssetQueues(id)}
+        row!=old
     }
     suspend fun commit(id: String, action: Action, catalog: String? = null, favoriteCounts: Boolean = false,
                        nativeVerified: Boolean = false, newNativeFavorite: Boolean? = null, newSource: String? = null, nativeOperationId: String? = null, skippedInReview:Boolean=false) =
@@ -238,7 +239,7 @@ class LibraryState(private val db: LibraryDatabase) {
             nativeOp?.let{dao.operation(it.copy(state="confirmed"))}
         }
 
-    suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>)=db.withTransaction{
+    suspend fun commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:Map<String,Long?>,protectedGroups:List<Set<String>> = emptyList())=db.withTransaction{
         require(trash.intersect(keep).isEmpty())
         val ids=trash+keep
         require(ids.all{revisions.containsKey(it)})
@@ -248,6 +249,10 @@ class LibraryState(private val db: LibraryDatabase) {
             require(row.decision!=Decision.PENDING.name)
             if(id in keep)require(row.decision==Decision.UNSORTED.name)
         }
+        // Recheck the surviving copy in the same transaction as the queue mutation.
+        for(group in protectedGroups.filter{it.any{member->member in trash}}){
+            require((group-trash).any{id->dao.asset(id)?.let{row->row.present&&!row.confirmedTrash&&row.decision!=Decision.PENDING.name&&revisions.containsKey(id)&&row.revised==revisions[id]}==true})
+        }
         for(id in keep)commit(id,Action.KEEP)
         for(id in trash)commit(id,Action.TRASH)
     }
@@ -256,6 +261,18 @@ class LibraryState(private val db: LibraryDatabase) {
         val row = dao.asset(id) ?: return@withTransaction
         if (row.decision == Decision.PENDING.name && !row.confirmedTrash){
             dao.upsertAsset(row.copy(decision=row.trashPrior ?: Decision.UNSORTED.name,trashPrior=null));dao.invalidateLastMark(id)
+        }
+    }
+
+    // Returning queued items is intentionally different from reversing a mark.
+    suspend fun returnQueued(ids:Set<String>) = db.withTransaction {
+        for(id in ids) {
+            val row=dao.asset(id) ?: continue
+            if(row.decision==Decision.PENDING.name&&!row.confirmedTrash){
+                dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null))
+                dao.invalidateHistory(id)
+                dao.clearAssetQueues(id)
+            }
         }
     }
 

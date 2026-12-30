@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- Cross-platform media review, deletion queue selection and confirmed return to unsorted
+- Refined Home, Statistics, Guide, Achievements, Settings and indexing feedback
+- Independent Android, iOS and website verification and publication
+
 ## 1.0.4
 
 - Preserve Android sorting history, pending deletion decisions and queues when access to a media type is revoked; distinguish full-library access from the current sorting filter.

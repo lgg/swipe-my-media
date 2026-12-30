@@ -49,7 +49,12 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     private var sizeTask:Task<Void,Never>?
     @Published var indexStatus=false
     @Published var indexDone=false
+    @Published var indexFull=false
+    @Published var indexFailed=false
+    @Published var indexChecked=false
     private var indexHide:Task<Void,Never>?
+    private var meaningfulPending=false
+    private var fullPending=false
     private var scanGeneration=UUID()
     private var refreshPlan=MediaRefreshPlan()
     private var photoBaseline:PHFetchResult<PHAsset>?
@@ -220,7 +225,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             refreshPlan.record(ids)
             if !ids.isEmpty{scanComplete=false}
         }else{refreshPlan.requireFull();scanComplete=false}
-        if refreshPlan.pending{scheduleChanges()}
+        if refreshPlan.pending{if !syncing{indexChecked=false;indexHide?.cancel();indexStatus=false;indexDone=false};scheduleChanges()}
     }
     private func scheduleChanges(){
         changeTask?.cancel()
@@ -252,7 +257,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         if mediaAuthorization != authorization{mediaAuthorization=authorization}
         if authorization != lastAuthorization{
             lastAuthorization=authorization
-            scanComplete=false;localAvailability.removeAll()
+            scanComplete=false;indexChecked=false;indexFailed=false;indexHide?.cancel();indexStatus=false;indexDone=false;meaningfulPending=false;fullPending=false;localAvailability.removeAll()
             photoBaseline=nil;refreshPlan.requireFull()
             if syncing{scanTask?.cancel()}
             observe()
@@ -270,8 +275,11 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             photoBaseline=baseline;snapshot=baseline
         case .changes:snapshot=nil
         }
-        syncing=true;scanComplete=false;indexingCount=0;indexedTotal=0;indexDone=false
-        indexHide?.cancel();indexStatus=false
+        let fullScan:Bool
+        if case .full=work{fullScan=true}else{fullScan=false}
+        indexFull=fullScan;fullPending=fullPending||fullScan;indexFailed=false
+        syncing=true;scanComplete=false;indexingCount=0;indexedTotal=0
+        if fullScan{indexHide?.cancel();indexStatus=true;indexDone=false}
         let photoLibrary=photos
         let generation=UUID();scanGeneration=generation
         scanTask=Task{
@@ -283,7 +291,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 func progress(_ count:Int,_ total:Int,_ show:Bool){
                     Task{@MainActor in
                         guard let self,self.scanGeneration==generation,self.syncing,PhotoLibrary.authorization==authorization else{return}
-                        self.indexingCount=count;self.indexedTotal=total;if show{self.indexStatus=true}
+                        self.indexingCount=count;self.indexedTotal=total;if show{self.meaningfulPending=true;self.indexChecked=false;self.indexHide?.cancel();self.indexStatus=true;self.indexDone=false}
                     }
                 }
                 switch work{
@@ -314,17 +322,19 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                         }
                     }
                     try checkAccess()
-                    try store.reconcileMissing(missing,hidden:hidden,fullAccess:authorization == .authorized)
-                    return (snapshot.count,changed+missing.count,[],missing)
+                    changed+=try store.reconcileMissing(missing,hidden:hidden,fullAccess:authorization == .authorized)
+                    return (snapshot.count,changed,[],missing)
                 case .changes(let ids):
                     try checkAccess()
                     let result=try photoLibrary.changedRows(ids)
                     try checkAccess()
-                    let changed=try store.reconcile(result.visible)
+                    var changed=try store.reconcile(result.visible)
+                    if changed>0{progress(result.visible.count,ids.count,true)}
                     let missing=ids.subtracting(result.visible.map(\.id))
                     try checkAccess()
-                    try store.reconcileMissing(missing,hidden:result.hidden,fullAccess:authorization == .authorized)
-                    return (ids.count,changed+missing.count,ids,missing)
+                    changed+=try store.reconcileMissing(missing,hidden:result.hidden,fullAccess:authorization == .authorized)
+                    if changed>0{progress(ids.count,ids.count,true)}
+                    return (ids.count,changed,ids,missing)
                 }
             }
             var successful=false
@@ -332,12 +342,17 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
                 try Task.checkCancellation()
                 guard PhotoLibrary.authorization==authorization else{throw CancellationError()}
+                scanGeneration=UUID() // Reject delayed progress from the completed worker.
                 scanComplete=access && !refreshPlan.pending
                 indexingCount=result.0;indexedTotal=result.0
-                if result.1>0{
-                    indexDone=true;indexStatus=true
-                    indexHide=Task{try? await Task.sleep(nanoseconds:60_000_000_000);if !Task.isCancelled{indexStatus=false}}
-                }
+                meaningfulPending=meaningfulPending||result.1>0
+                indexChecked=scanComplete&&fullAccess
+                if indexChecked && (fullPending||meaningfulPending){
+                    indexDone=true;indexStatus=true;indexHide?.cancel()
+                    let hold=IndexTiming.holdNanoseconds(full:fullPending)
+                    meaningfulPending=false;fullPending=false
+                    indexHide=Task{try? await Task.sleep(nanoseconds:hold);if !Task.isCancelled{indexStatus=false}}
+                }else if !indexChecked{indexHide?.cancel();indexStatus=false;indexDone=false}
                 switch work{
                 case .full:reload()
                 case .changes:
@@ -345,8 +360,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                     try applyAffected(result.2,missing:result.3,store:store)
                 }
                 successful=true
-            }catch is CancellationError{scanComplete=false;refreshPlan.retry(work)}
-            catch{scanComplete=false;refreshPlan.retry(work);problem=L("error_scan");indexStatus=false}
+            }catch is CancellationError{scanComplete=false;indexChecked=false;indexDone=false;indexStatus=false;indexHide?.cancel();refreshPlan.retry(work)}
+            catch{scanComplete=false;refreshPlan.retry(work);problem=L("error_scan");indexHide?.cancel();indexStatus=false;indexDone=false;indexChecked=false;indexFailed=true;meaningfulPending=false;fullPending=false}
             syncing=false;scanTask=nil
             // Retry immediately after authorization change or successful work with a queued delta.
             // On a genuine I/O failure retain the incomplete plan for the next event/foreground entry.
@@ -477,10 +492,17 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         do{let result=try await photos.createAlbum(title);albums=photos.albums();return result}
         catch{problem=L("error_native");return nil}
     }
-    func commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:[String:Int64?])->Bool{
+    func commitAnalysis(trash:Set<String>,keep:Set<String>,revisions:[String:Int64?],protectedGroups:[Set<String>]=[])->Bool{
         guard let store,!busy else{return false}
-        do{try store.commitAnalysis(trash:trash,keep:keep,revisions:revisions);reload();return true}
+        do{try store.commitAnalysis(trash:trash,keep:keep,revisions:revisions,protectedGroups:protectedGroups);reload();return true}
         catch{problem=L("error_state");return false}
+    }
+    @Published var settingsSwipeTarget=false
+    func openSwipeSettings(){settingsSwipeTarget=true;section = .settings}
+    func returnQueued(_ ids:Set<String>,disableIndividualConfirmation:Bool=false){
+        guard let store,!busy,!ids.isEmpty else{return}
+        do{try store.returnQueued(ids);reload();if disableIndividualConfirmation{update{$0.confirmIndividualReturns=false}}}
+        catch{problem=L("error_state")}
     }
     func cancelMark(_ row:AssetRow){guard !busy else{return};do{try store?.cancelMark(row.id);reload()}catch{problem=L("error_state")}}
     func trash(_ items:[AssetRow]){
@@ -491,6 +513,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
             var ops=[String:String]()
             do{
                 await pauseScan()
+                let current=Dictionary(uniqueKeysWithValues:pending.map{($0.id,$0)})
+                guard Set(items.map(\.id)).count==items.count,items.allSatisfy({current[$0.id]?.present==true}) else{throw StateError.unavailable}
                 let journal=items.map{row in OperationRow(id:UUID().uuidString,assetId:row.id,kind:"trash",expected:"true",prior:"false",created:Int64(Date().timeIntervalSince1970))}
                 for op in journal{ops[op.assetId]=op.id}
                 try store.prepareAll(journal)

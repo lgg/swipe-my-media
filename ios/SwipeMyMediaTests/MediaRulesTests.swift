@@ -2,6 +2,17 @@ import XCTest
 @testable import SwipeMyMedia
 
 final class MediaRulesTests: XCTestCase {
+    func testIndividualReturnPreferenceMigration() throws {
+        var saved=Preferences()
+        saved.filename=true
+        var json=try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(saved)) as? [String:Any])
+        json.removeValue(forKey:"confirmIndividualReturns")
+        let restored=try PreferenceStore.decode(JSONSerialization.data(withJSONObject:json))
+        XCTAssertTrue(restored.confirmIndividualReturns)
+        XCTAssertTrue(restored.filename)
+        saved.confirmIndividualReturns=false
+        XCTAssertFalse(try PreferenceStore.decode(JSONEncoder().encode(saved)).confirmIndividualReturns)
+    }
     func testAchievementThresholds(){
         XCTAssertTrue(AchievementRules.earned(sorted:99,trashBytes:99_999_999,catalogs:0,cycles:0).isEmpty)
         XCTAssertEqual(AchievementRules.earned(sorted:100,trashBytes:100_000_000,catalogs:1,cycles:1),Set(["sorted:100","volume:100000000","catalog:1","completion:1"]))
@@ -215,5 +226,13 @@ final class MediaRulesTests: XCTestCase {
             XCTAssertTrue(Set(before.map(\.id)).isSubset(of:Set(after.map(\.id))))
             XCTAssertEqual(Catalogs.ordered(after,order:.random).map(\.id),Catalogs.ordered(after,order:.random).map(\.id))
         }
+    }
+    func testDuplicateWarningConsidersQueuedCopiesAndOnlyAffectedGroups(){
+        func candidate(_ id:String)->Candidate{Candidate(id:id,bytes:100,kind:.photo,created:nil,added:nil,favorite:false,albumMemberships:0)}
+        let a=DuplicateGroup(digest:"a",items:[candidate("a1"),candidate("a2")])
+        let b=DuplicateGroup(digest:"b",items:[candidate("b1"),candidate("b2")])
+        XCTAssertTrue(AnalysisRules.losesAllCopies([a,b],selected:["a1"],surviving:["a1"]))
+        XCTAssertFalse(AnalysisRules.losesAllCopies([a,b],selected:["a1"],surviving:["a1","a2"]))
+        XCTAssertFalse(AnalysisRules.losesAllCopies([a,b],selected:[],surviving:[]))
     }
 }

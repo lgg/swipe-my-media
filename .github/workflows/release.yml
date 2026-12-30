@@ -1,17 +1,13 @@
 name: Promote verified release
 on:
-  push:
-    branches: [master]
-    paths: [CHANGELOG.md]
   workflow_dispatch:
     inputs:
       ci_run_id:
-        description: Successful native verification run ID
+        description: Successful exact-tree verification run ID
         required: true
-      tag:
-        description: Stable version tag
+      scope:
+        description: Verified publication scope (alphabetically sorted comma-separated components)
         required: true
-        default: v1.0.4
 concurrency:
   group: pages-publication
   cancel-in-progress: false
@@ -25,8 +21,8 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: windows-2022
     outputs:
-      release_tag: ${{ steps.provenance.outputs.tag }}
-      verified_sha: ${{ steps.provenance.outputs.verified_sha }}
+      verified_sha: ${{ steps.promotion.outputs.verified_sha }}
+      verified_branch: ${{ steps.promotion.outputs.verified_branch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,89 +30,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify CI provenance
-        id: provenance
-        shell: pwsh
+      - name: Validate provenance and promote selected components
+        id: promotion
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.ci_run_id }}
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $current = git rev-parse 'HEAD^{tree}'
-          if ("${{ github.event_name }}" -eq 'push') {
-            $version = (Select-String -Path android/app/build.gradle.kts -Pattern 'versionName = "([^"]+)"').Matches[0].Groups[1].Value
-            $env:RELEASE_TAG = "v$version"
-            $runs = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&per_page=50" | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($candidate in $runs.workflow_runs) {
-              if ($candidate.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { continue }
-              git fetch origin $candidate.head_sha
-              if ($LASTEXITCODE -ne 0) { continue }
-              if ((git rev-parse "$($candidate.head_sha)^{tree}") -eq $current) { $env:RUN_ID = "$($candidate.id)"; break }
-            }
-          }
-          if ($env:RUN_ID -notmatch '^\d+$' -or $env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'No exact successful CI run or invalid promotion inputs' }
-          "run_id=$env:RUN_ID" >> $env:GITHUB_OUTPUT
-          "tag=$env:RELEASE_TAG" >> $env:GITHUB_OUTPUT
-          "RELEASE_TAG=$env:RELEASE_TAG" >> $env:GITHUB_ENV
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($run.conclusion -ne 'success' -or $run.path -ne '.github/workflows/ci.yml' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Run is not successful trusted native CI' }
-          git fetch origin $run.head_sha
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tested = git rev-parse "$($run.head_sha)^{tree}"
-          $current = git rev-parse 'HEAD^{tree}'
-          if ($tested -ne $current) { throw 'Verified source tree differs from master' }
-          "verified_sha=$($run.head_sha)" >> $env:GITHUB_OUTPUT
-          "VERIFIED_SHA=$($run.head_sha)" >> $env:GITHUB_ENV
-          "VERIFIED_TREE=$current" >> $env:GITHUB_ENV
-      - uses: actions/download-artifact@v4
-        with:
-          name: android-verified
-          path: artifacts
-          run-id: ${{ steps.provenance.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: ios-verified
-          path: artifacts
-          run-id: ${{ steps.provenance.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Verify artifacts and generate Pages
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ steps.provenance.outputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($platform in @('android','ios')) {
-            if ((Get-Content "artifacts/$platform-sha.txt" -Raw).Trim() -ne $env:VERIFIED_SHA) { throw 'Artifact revision mismatch' }
-            if ((Get-Content "artifacts/$platform-tree.txt" -Raw).Trim() -ne $env:VERIFIED_TREE) { throw 'Artifact tree mismatch' }
-          }
-          $previous = Join-Path $env:RUNNER_TEMP 'previous-source.json'
-          try { Invoke-WebRequest 'https://lgg.github.io/swipe-my-media/source.json' -OutFile $previous -ErrorAction Stop } catch { }
-          Copy-Item shared/assets/app-icon.png pages/app-icon.png
-          python scripts/generate_release_metadata.py --tag $env:RELEASE_TAG --artifacts artifacts --output pages --previous $previous
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Publish stable release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.provenance.outputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          gh release view $env:RELEASE_TAG *> $null
-          if ($LASTEXITCODE -eq 0) {
-            New-Item -ItemType Directory -Force existing | Out-Null
-            gh release download $env:RELEASE_TAG --dir existing --pattern 'SwipeMyMedia-android.apk' --pattern 'SwipeMyMedia-ios.ipa' --pattern 'SHA256SUMS.txt'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($name in @('SwipeMyMedia-android.apk','SwipeMyMedia-ios.ipa','SHA256SUMS.txt')) {
-              if ((Get-FileHash "existing/$name").Hash -ne (Get-FileHash "artifacts/$name").Hash) { throw 'Published asset differs; refusing replacement' }
-            }
-            exit 0
-          }
-          gh release create $env:RELEASE_TAG artifacts/SwipeMyMedia-android.apk artifacts/SwipeMyMedia-ios.ipa artifacts/SHA256SUMS.txt --target $env:GITHUB_SHA --title "Swipe My Media $env:RELEASE_TAG" --notes "Native iOS and Android release. See the provided SHA-256 checksums."
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          PROMOTE_SCOPE: ${{ inputs.scope }}
+        run: python scripts/promote_release.py
       - uses: actions/configure-pages@v5
         with:
           enablement: true
@@ -124,6 +44,14 @@ jobs:
         with:
           path: pages
           retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: publication-plan
+          path: |
+            publication-plan.json
+            pages/release.json
+            pages/source.json
+            pages/site-manifest.json
   pages:
     needs: promote
     environment:
@@ -139,60 +67,34 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Verify published assets and source
-        shell: pwsh
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: publication-plan
+          path: expected
+      - name: Verify published installation metadata and checksums
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.promote.outputs.release_tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force published | Out-Null
-          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir published --pattern 'SwipeMyMedia-android.apk' --pattern 'SwipeMyMedia-ios.ipa' --pattern 'SHA256SUMS.txt'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($line in Get-Content published/SHA256SUMS.txt) {
-            if ($line -notmatch '^([a-f0-9]{64})  (SwipeMyMedia-(android\.apk|ios\.ipa))$') { throw 'Malformed checksum entry' }
-            $actual = (Get-FileHash "published/$($Matches[2])" -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $Matches[1]) { throw 'Published checksum mismatch' }
-          }
-          if ((Get-Content published/SHA256SUMS.txt).Count -ne 2) { throw 'Expected two published checksums' }
-          $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json isDraft,isPrerelease,tagName | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $release.isDraft -or $release.isPrerelease -or $release.tagName -ne $env:RELEASE_TAG) { throw 'Expected a stable public release' }
-          $metadata = $null
-          for ($attempt=0; $attempt -lt 12; $attempt++) {
-            try {
-              $source = Invoke-RestMethod 'https://lgg.github.io/swipe-my-media/source.json' -ErrorAction Stop
-              $metadata = Invoke-RestMethod 'https://lgg.github.io/swipe-my-media/release.json' -ErrorAction Stop
-              if ($metadata.tag -eq $env:RELEASE_TAG) { break }
-            } catch { }
-            Start-Sleep -Seconds 10
-          }
-          if ($metadata.tag -ne $env:RELEASE_TAG -or $source.apps[0].bundleIdentifier -ne 'io.github.lgg.swipemymedia' -or $source.apps[0].versions[0].size -ne (Get-Item published/SwipeMyMedia-ios.ipa).Length) { throw 'Published source metadata mismatch' }
-          $page = Invoke-WebRequest 'https://lgg.github.io/swipe-my-media/'
-          if ($page.StatusCode -ne 200) { throw 'Pages is not available' }
-          $expectedDownload = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/SwipeMyMedia-ios.ipa"
-          if ($source.apps[0].versions[0].downloadURL -ne $expectedDownload) { throw 'Source download URL mismatch' }
-          if ($metadata.apk.sha256 -ne (Get-FileHash published/SwipeMyMedia-android.apk -Algorithm SHA256).Hash.ToLowerInvariant() -or $metadata.ipa.sha256 -ne (Get-FileHash published/SwipeMyMedia-ios.ipa -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Pages checksum metadata mismatch' }
-          foreach ($route in @('app-icon.png','install.js','style.css')) {
-            if ((Invoke-WebRequest "https://lgg.github.io/swipe-my-media/$route").StatusCode -ne 200) { throw "Missing Pages asset: $route" }
-          }
+        run: python scripts/verify_publication.py
   cleanup:
     needs: [promote, verify-publication]
     runs-on: windows-2022
     permissions:
       contents: write
     steps:
-      - name: Delete the verified merged release branch
+      - name: Delete only the unchanged verified release branch
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           VERIFIED_SHA: ${{ needs.promote.outputs.verified_sha }}
+          VERIFIED_BRANCH: ${{ needs.promote.outputs.verified_branch }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $branch = 'refs/heads/fix/v1.0.4'
-          $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/heads/fix/v1.0.4" | ConvertFrom-Json
+          if ($env:VERIFIED_BRANCH -notmatch '^verify/[a-zA-Z0-9._/-]+$') { throw 'Invalid verification branch' }
+          $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/heads/$env:VERIFIED_BRANCH" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $match = @($refs | Where-Object { $_.ref -eq $branch })
+          $match = @($refs | Where-Object { $_.ref -eq "refs/heads/$env:VERIFIED_BRANCH" })
           if ($match.Count -eq 0) { exit 0 }
           if ($match[0].object.sha -ne $env:VERIFIED_SHA) { throw 'Branch changed; refusing to delete unverified work' }
-          gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/heads/fix/v1.0.4"
+          gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/heads/$env:VERIFIED_BRANCH"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

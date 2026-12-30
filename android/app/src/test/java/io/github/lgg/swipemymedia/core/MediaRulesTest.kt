@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MediaRulesTest {
+    @Test fun trashLimitDependsOnActualApiAndTarget(){
+        assertEquals(Int.MAX_VALUE,TrashRequests.limit(35,35))
+        assertEquals(Int.MAX_VALUE,TrashRequests.limit(36,35))
+        assertEquals(2000,TrashRequests.limit(36,36))
+        assertEquals(listOf(1200),(1..1200).toList().chunked(TrashRequests.limit(35,35)).map{it.size})
+        assertEquals(listOf(2000,1),(1..2001).toList().chunked(TrashRequests.limit(36,36)).map{it.size})
+    }
     @Test fun achievementsOnlyRealThresholds(){
         assertTrue(AchievementRules.earned(99,99_999_999,0,0).isEmpty())
         assertEquals(setOf("sorted:100","volume:100000000","catalog:1","completion:1"),AchievementRules.earned(100,100_000_000,1,1))
@@ -205,5 +212,13 @@ class MediaRulesTest {
         assertEquals(moved,moved.setSection(Section.HOME,false))
         assertEquals(moved,moved.setSection(Section.GUIDE,false).setSection(Section.GUIDE,true))
         assertTrue(moved.swipeActionLabels)
+    }
+    @Test fun duplicateWarningConsidersQueuedCopiesAndOnlyAffectedGroups(){
+        fun candidate(id:String)=Candidate(id,100,Kind.PHOTO,null,null,false)
+        val a=DuplicateGroup("a",listOf(candidate("a1"),candidate("a2")))
+        val b=DuplicateGroup("b",listOf(candidate("b1"),candidate("b2")))
+        assertTrue(AnalysisRules.losesAllCopies(listOf(a,b),setOf("a1"),setOf("a1")))
+        assertFalse(AnalysisRules.losesAllCopies(listOf(a,b),setOf("a1"),setOf("a1","a2")))
+        assertFalse(AnalysisRules.losesAllCopies(listOf(a,b),emptySet(),emptySet()))
     }
 }

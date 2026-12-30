@@ -44,7 +44,7 @@ the exact source revision and promote verified artifacts without redundant build
 The production key is PKCS12 and is read from the four configured GitHub signing
 secrets. The pipeline verifies the APK certificate and, for subsequent releases,
 compares it with the previous published APK. Promotion accepts only a successful
-native verification run with the identical Git tree and never rebuilds it.
+verification plan with the identical final Git tree. Each published binary comes from an actually successful component job with an equivalent input fingerprint and independently validated original artifact provenance; promotion never rebuilds it.
 
 ## v1.0.2 regression scope (Issue #6)
 
@@ -93,3 +93,13 @@ Static checks verify control wiring and resource references, not visual layout.
 Manual acceptance should include narrow/large text layouts, theme changes,
 native permission dialogs, reorder gestures, PhotoKit notification arrival and
 real OEM date metadata.
+
+## Scoped verification and promotion (1.1.0)
+
+Set `release-intent.json` to the current master base SHA, explicit `publish` components (`android`, `ios`, `website`) and a unique stable `tag` only when publishing an app. Increment version/build only for selected apps. Changes in shared inputs require verification of affected components even when not published. Push the audited revision once to `verify/<pack>`; retry only failed jobs in that run. After an authorized merge of the identical tree, dispatch Promote verified release on master with that CI run ID and the alphabetically sorted comma-separated publication scope. Native-only publication updates dependent installer metadata; website-only publication preserves both existing apps and source history. iOS-only tags are not marked GitHub latest, preserving the APK updater route. No promotion happens automatically on merging.
+
+For expanded same-SHA verification, dispatch Native verification on the existing verify branch with `prior_run_id` (latest successful run) and `additional_checks` (new checks only). Promotion follows the validated chain to each original artifact and attempt. For native-only publication the prior deployed website inventory and verified bytes are restored before deploying generated app metadata; `site-manifest.json` records website content hashes independently of app metadata.
+
+### Component-input reuse across revisions
+
+When a fix changes the global SHA, do not invalidate every component. Each plan records an exact final SHA/tree plus a SHA-256 fingerprint per Android, iOS, website and shared job. Native inputs are their complete tracked platform tree, common fixtures/licenses/local actions, unknown root build inputs, and the actual job runner/steps/global execution defaults. Website inputs include Pages assets, installer tests/metadata generation and documented installation routes. Shared contract tests cover native/site source and CI/release scripts; unrelated docs and release intent are planner-only. Changes to plan/promotion orchestration alone do not invalidate native builds or installer tests. A job recipe change invalidates that job. Earlier successful jobs on the same verification pack's ancestor commits can be reused even if another job failed; missing, skipped, expired, changed or unrelated inputs never qualify. Promotion independently recomputes inputs, validates original run/job attempt/artifact identity and embedded original SHA/tree/checksum, and records the origin and final verified tree in release.json. One new plan verifies the corrected tree and invokes only missing checks. Same-SHA expansion and failed-job retry remain supported. Verification concurrency is scoped to the pack branch to avoid overlapping component builds.

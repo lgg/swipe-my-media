@@ -58,7 +58,7 @@ import io.github.lgg.swipemymedia.core.*
 private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Unit)
 @Composable private fun Toggle(text:Int,value:Boolean,onChange:(Boolean)->Unit){
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=value,role=Role.Switch,onValueChange=onChange).padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-        Text(stringResource(text),modifier=Modifier.weight(1f));Switch(value,null,colors=SwitchDefaults.colors(checkedTrackColor=MaterialTheme.colorScheme.primary,checkedThumbColor=MaterialTheme.colorScheme.onPrimary))
+        Text(stringResource(text),modifier=Modifier.weight(1f));Spacer(Modifier.width(12.dp));Switch(value,null,colors=SwitchDefaults.colors(checkedTrackColor=MaterialTheme.colorScheme.primary,checkedThumbColor=MaterialTheme.colorScheme.onPrimary))
     }
 }
 @Composable private fun AccentPalette(c:AppController){
@@ -99,7 +99,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     var confirmReset by remember{mutableStateOf(false)}
     var confirmSorting by remember{mutableStateOf(false)}
     var resetTarget by remember{mutableStateOf<PreferenceReset?>(null)}
-    val categories=listOf(R.string.general,R.string.appearance,R.string.sorting,R.string.playback,R.string.album_favorites,R.string.achievements,R.string.notifications,R.string.help_data)
+    val categories=listOf(R.string.general,R.string.appearance,R.string.sorting,R.string.playback,R.string.album_favorites,R.string.achievements,R.string.notifications,R.string.about)
     val settings=mutableListOf<Setting>()
     fun add(id:Int,group:Int,content:@Composable () -> Unit){settings.add(Setting(id,group,content))}
     fun toggle(id:Int,group:Int,value:Boolean,update:(Preferences,Boolean)->Preferences){add(id,group){Toggle(id,value){next->c.settings{update(it,next)}}}}
@@ -127,7 +127,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     add(R.string.mode,R.string.sorting){Choice(stringResource(R.string.mode),Mode.entries,p.mode,{stringResource(it.label())}){c.settings{a->a.copy(mode=it)}}}
     add(R.string.batch_size,R.string.sorting){NumberField(R.string.batch_size,p.batchSize){value->c.settings{it.copy(batchSize=value)}}}
     add(R.string.shuffle_count,R.string.sorting){NumberField(R.string.shuffle_count,p.shuffleLimitCount,min=0){v->c.settings{it.copy(shuffleLimitCount=v)}}}
-    add(R.string.shuffle_minutes,R.string.sorting){NumberField(R.string.shuffle_minutes,p.shuffleLimitMinutes,min=0,max=1440){v->c.settings{it.copy(shuffleLimitMinutes=v)}}}
+    add(R.string.shuffle_minutes,R.string.sorting){Column{NumberField(R.string.shuffle_minutes,p.shuffleLimitMinutes,min=0,max=1440){v->c.settings{it.copy(shuffleLimitMinutes=v)}};Text(stringResource(R.string.shuffle_helper),style=MaterialTheme.typography.bodySmall)}}
     add(R.string.asset_order,R.string.sorting){Choice(stringResource(R.string.asset_order),Order.entries,p.assetOrder,{stringResource(it.label())}){c.settings{a->a.copy(assetOrder=it)}}}
     add(R.string.catalog_order,R.string.sorting){Choice(stringResource(R.string.catalog_order),CatalogOrder.entries,p.catalogOrder,{stringResource(it.label())}){c.settings{a->a.copy(catalogOrder=it)}}}
     toggle(R.string.include_videos,R.string.sorting,p.includeVideos){a,b->a.copy(includeVideos=b)}
@@ -136,7 +136,8 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     toggle(R.string.hide_completed,R.string.sorting,p.hideCompleted){a,b->a.copy(hideCompleted=b)}
     toggle(R.string.action_buttons,R.string.sorting,p.actionButtons){a,b->a.copy(actionButtons=b)}
     toggle(R.string.swipe_action_labels,R.string.sorting,p.swipeActionLabels){a,b->a.copy(swipeActionLabels=b)}
-    toggle(R.string.haptics,R.string.sorting,p.haptics){a,b->a.copy(haptics=b)}
+    add(R.string.haptics,R.string.sorting){Column{Toggle(R.string.haptics,p.haptics){v->c.settings{it.copy(haptics=v)}};Text(stringResource(R.string.haptics_helper),style=MaterialTheme.typography.bodySmall)}}
+    toggle(R.string.confirm_individual_returns,R.string.sorting,p.confirmIndividualReturns){a,b->a.copy(confirmIndividualReturns=b)}
     toggle(R.string.show_progress,R.string.playback,p.progress){a,b->a.copy(progress=b)}
     toggle(R.string.show_date,R.string.playback,p.creationDate){a,b->a.copy(creationDate=b)}
     toggle(R.string.show_size,R.string.playback,p.fileSize){a,b->a.copy(fileSize=b)}
@@ -152,14 +153,15 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         Toggle(R.string.auto_advance,p.autoAdvance){value->c.settings{it.copy(autoAdvance=value)}}
         Text(stringResource(R.string.auto_advance_explanation),style=MaterialTheme.typography.bodySmall)
     }}
-    toggle(R.string.quick_albums,R.string.album_favorites,p.quickAlbums){a,b->a.copy(quickAlbums=b)}
+    add(R.string.quick_albums,R.string.album_favorites){Column{Toggle(R.string.quick_albums,p.quickAlbums){v->c.settings{it.copy(quickAlbums=v)}};Text(stringResource(R.string.quick_albums_helper),style=MaterialTheme.typography.bodySmall)}}
     toggle(R.string.system_favorites,R.string.album_favorites,p.systemFavorites){a,b->a.copy(systemFavorites=b)}
-    toggle(R.string.favorite_counts,R.string.album_favorites,p.favoriteCounts){a,b->a.copy(favoriteCounts=b)}
+    add(R.string.favorite_counts,R.string.album_favorites){Column{Toggle(R.string.favorite_counts,p.favoriteCounts){v->c.settings{it.copy(favoriteCounts=v)}};Text(stringResource(R.string.favorite_counts_helper),style=MaterialTheme.typography.bodySmall)}}
     add(R.string.album_order,R.string.album_favorites){Choice(stringResource(R.string.album_order),AlbumOrder.entries,p.albumOrder,{stringResource(if(it==AlbumOrder.RECENT)R.string.recent else R.string.alphabetical)}){c.settings{a->a.copy(albumOrder=it)}}}
     toggle(R.string.achievement_display,R.string.achievements,p.achievements){a,b->a.copy(achievements=b)}
     toggle(R.string.achievement_animations,R.string.achievements,p.achievementAnimation){a,b->a.copy(achievementAnimation=b)}
     toggle(R.string.congratulations,R.string.achievements,p.congratulations){a,b->a.copy(congratulations=b)}
     val notificationPermission=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()){}
+    add(R.string.notification_intro,R.string.notifications){Text(stringResource(R.string.notification_intro),style=MaterialTheme.typography.bodySmall)}
     add(R.string.notification_enabled,R.string.notifications){Toggle(R.string.notification_enabled,p.notificationEnabled){enabled->
         c.settings{it.copy(notificationEnabled=enabled)}
         if(enabled && android.os.Build.VERSION.SDK_INT>=33)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -169,19 +171,27 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     add(R.string.preferred_time,R.string.notifications){ReminderTime(c)}
     add(R.string.approximate,R.string.notifications){Text(stringResource(R.string.approximate),style=MaterialTheme.typography.bodySmall)}
     if(c.storyOffers>0)toggle(R.string.story_offer,R.string.achievements,p.stories){a,b->a.copy(stories=b)}
-    add(R.string.wizard,R.string.help_data){OutlinedButton(wizard){Text(stringResource(R.string.wizard))}}
-    add(R.string.reset_gestures,R.string.help_data){OutlinedButton({resetTarget=PreferenceReset.SWIPES}){Text(stringResource(R.string.reset_gestures))}}
-    add(R.string.reset_navigation,R.string.help_data){OutlinedButton({resetTarget=PreferenceReset.NAVIGATION}){Text(stringResource(R.string.reset_navigation))}}
-    add(R.string.reset_sorting,R.string.help_data){OutlinedButton({confirmSorting=true}){Text(stringResource(R.string.reset_sorting))}}
-    add(R.string.reset_settings,R.string.help_data){OutlinedButton({confirmReset=true}){Text(stringResource(R.string.reset_settings))}}
-    add(R.string.about,R.string.help_data){Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp),modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){
-        Image(androidx.compose.ui.res.painterResource(R.drawable.app_icon),stringResource(R.string.app_name),Modifier.size(72.dp))
-        Text(stringResource(R.string.app_name)+" "+io.github.lgg.swipemymedia.BuildConfig.VERSION_NAME,style=MaterialTheme.typography.titleMedium)
+    add(R.string.wizard,R.string.general){OutlinedButton(wizard){Text(stringResource(R.string.wizard))}}
+    add(R.string.reset_gestures,R.string.general){OutlinedButton({resetTarget=PreferenceReset.SWIPES}){Text(stringResource(R.string.reset_gestures))}}
+    add(R.string.reset_navigation,R.string.general){OutlinedButton({resetTarget=PreferenceReset.NAVIGATION}){Text(stringResource(R.string.reset_navigation))}}
+    add(R.string.reset_sorting,R.string.general){OutlinedButton({confirmSorting=true}){Text(stringResource(R.string.reset_sorting))}}
+    add(R.string.reset_settings,R.string.general){OutlinedButton({confirmReset=true}){Text(stringResource(R.string.reset_settings))}}
+    add(R.string.about,R.string.about){Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp),modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){
+        Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
+            Image(androidx.compose.ui.res.painterResource(R.drawable.app_icon),stringResource(R.string.app_name),Modifier.size(72.dp))
+            Text(stringResource(R.string.app_name),style=MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.version_label,io.github.lgg.swipemymedia.BuildConfig.VERSION_NAME),style=MaterialTheme.typography.bodySmall)
+        }
         Button({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/f_contact_bot")))}){Text(stringResource(R.string.send_feedback))}
-        Row(verticalAlignment=Alignment.CenterVertically){Text(stringResource(R.string.created_by_prefix)+" ");Text("lgg",modifier=Modifier.clickable(role=Role.Button){context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg")))}.padding(vertical=12.dp),textDecoration=TextDecoration.Underline,color=MaterialTheme.colorScheme.primary)}
         OutlinedButton({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg/swipe-my-media")))}){Text(stringResource(R.string.star))}
+        Row(verticalAlignment=Alignment.CenterVertically){Text(stringResource(R.string.created_by_prefix)+" ");Text("lgg",modifier=Modifier.clickable(role=Role.Button){context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg")))}.padding(vertical=8.dp),textDecoration=TextDecoration.Underline,color=MaterialTheme.colorScheme.primary)}
     }}
-    Column(Modifier.fillMaxSize().padding(12.dp)
+    val order=listOf(R.string.language,R.string.access,R.string.source,R.string.recursive,R.string.date_format,R.string.time_format,R.string.wizard,R.string.reset_gestures,R.string.reset_navigation,R.string.reset_sorting,R.string.reset_settings,R.string.theme,R.string.accent,R.string.bottom_nav,R.string.navigation,R.string.up,R.string.down,R.string.left,R.string.right,R.string.sensitivity,R.string.include_videos,R.string.include_screenshots,R.string.include_recordings,R.string.mode,R.string.batch_size,R.string.hide_completed,R.string.asset_order,R.string.catalog_order,R.string.shuffle_count,R.string.shuffle_minutes,R.string.action_buttons,R.string.swipe_action_labels,R.string.haptics,R.string.confirm_individual_returns,R.string.show_progress,R.string.show_date,R.string.show_size,R.string.show_filename,R.string.autoplay,R.string.audio,R.string.loop,R.string.always_scrubber,R.string.auto_advance,R.string.album_order,R.string.quick_albums,R.string.system_favorites,R.string.favorite_counts,R.string.achievement_display,R.string.achievement_animations,R.string.congratulations,R.string.story_offer,R.string.notification_intro,R.string.notification_enabled,R.string.notification_threshold,R.string.frequency,R.string.preferred_time,R.string.approximate,R.string.about)
+    val headings=mapOf(R.string.source to R.string.heading_media_library,R.string.date_format to R.string.heading_date_time,R.string.wizard to R.string.heading_setup,R.string.reset_gestures to R.string.heading_reset,R.string.theme to R.string.heading_theme_accent,R.string.bottom_nav to R.string.heading_navigation,R.string.up to R.string.heading_swipe_gestures,R.string.include_videos to R.string.heading_included_media,R.string.mode to R.string.heading_catalog_org,R.string.asset_order to R.string.heading_sort_order,R.string.shuffle_count to R.string.heading_shuffle,R.string.action_buttons to R.string.heading_feedback,R.string.show_progress to R.string.heading_media_info,R.string.autoplay to R.string.heading_video,R.string.auto_advance to R.string.heading_after_playback,R.string.album_order to R.string.heading_albums,R.string.system_favorites to R.string.heading_favorites,R.string.achievement_display to R.string.heading_display,R.string.congratulations to R.string.heading_celebrations,R.string.notification_enabled to R.string.heading_reminders,R.string.notification_threshold to R.string.heading_conditions,R.string.frequency to R.string.heading_schedule)
+    val sectionBySetting=mapOf(R.string.language to R.string.language,R.string.access to R.string.app_permissions,R.string.source to R.string.heading_media_library,R.string.recursive to R.string.heading_media_library,R.string.date_format to R.string.heading_date_time,R.string.time_format to R.string.heading_date_time,R.string.wizard to R.string.heading_setup,R.string.reset_gestures to R.string.heading_reset,R.string.reset_navigation to R.string.heading_reset,R.string.reset_sorting to R.string.heading_reset,R.string.reset_settings to R.string.heading_reset,R.string.theme to R.string.heading_theme_accent,R.string.accent to R.string.heading_theme_accent,R.string.bottom_nav to R.string.heading_navigation,R.string.navigation to R.string.heading_navigation,R.string.up to R.string.heading_swipe_gestures,R.string.down to R.string.heading_swipe_gestures,R.string.left to R.string.heading_swipe_gestures,R.string.right to R.string.heading_swipe_gestures,R.string.sensitivity to R.string.heading_swipe_gestures,R.string.include_videos to R.string.heading_included_media,R.string.include_screenshots to R.string.heading_included_media,R.string.include_recordings to R.string.heading_included_media,R.string.mode to R.string.heading_catalog_org,R.string.batch_size to R.string.heading_catalog_org,R.string.hide_completed to R.string.heading_catalog_org,R.string.asset_order to R.string.heading_sort_order,R.string.catalog_order to R.string.heading_sort_order,R.string.shuffle_count to R.string.heading_shuffle,R.string.shuffle_minutes to R.string.heading_shuffle,R.string.action_buttons to R.string.heading_feedback,R.string.swipe_action_labels to R.string.heading_feedback,R.string.haptics to R.string.heading_feedback,R.string.confirm_individual_returns to R.string.heading_feedback,R.string.show_progress to R.string.heading_media_info,R.string.show_date to R.string.heading_media_info,R.string.show_size to R.string.heading_media_info,R.string.show_filename to R.string.heading_media_info,R.string.autoplay to R.string.heading_video,R.string.audio to R.string.heading_video,R.string.loop to R.string.heading_video,R.string.always_scrubber to R.string.heading_video,R.string.auto_advance to R.string.heading_after_playback,R.string.album_order to R.string.heading_albums,R.string.quick_albums to R.string.heading_albums,R.string.system_favorites to R.string.heading_favorites,R.string.favorite_counts to R.string.heading_favorites,R.string.achievement_display to R.string.heading_display,R.string.achievement_animations to R.string.heading_display,R.string.congratulations to R.string.heading_celebrations,R.string.story_offer to R.string.heading_celebrations,R.string.notification_intro to R.string.notification_intro,R.string.notification_enabled to R.string.heading_reminders,R.string.notification_threshold to R.string.heading_conditions,R.string.frequency to R.string.heading_schedule,R.string.preferred_time to R.string.heading_schedule,R.string.approximate to R.string.heading_schedule)
+    settings.sortBy{order.indexOf(it.id).let{n->if(n<0)Int.MAX_VALUE else n}}
+    LaunchedEffect(c.settingsSwipeTarget){if(c.settingsSwipeTarget){category=R.string.sorting;search="";target=R.string.up;scrollRequest++;c.settingsSwipeTarget=false}}
+    Column(Modifier.fillMaxSize().padding(horizontal=16.dp)
         .onGloballyPositioned{parentOrigin=it.positionInRoot()}
         .pointerInput(Unit){
             awaitEachGesture{
@@ -211,7 +221,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
             val res=context.resources.getIdentifier("keywords_"+entry,"string",context.packageName)
             val keywords=if(res!=0)context.getString(res)else ""
             fun normal(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").lowercase(java.util.Locale.getDefault())
-            val haystack=normal(title(row)+" "+context.getString(row.id)+" "+context.getString(row.group)+" "+keywords)
+            val haystack=normal(title(row)+" "+context.getString(row.id)+" "+context.getString(row.group)+" "+(sectionBySetting[row.id]?.let{context.getString(it)}?:"")+" "+keywords)
             return normal(search.trim()).split(Regex("\\s+")).all{haystack.contains(it)}
         }
         LaunchedEffect(scrollRequest){
@@ -228,7 +238,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                     TextButton({dismissSearch();category=row.group;target=row.id;search="";scrollRequest++}){Column{Text(title(row));Text(context.getString(row.group),style=MaterialTheme.typography.bodySmall)}}
                 }
             }else items(visible,key={it.id}){row->
-                Box(Modifier.fillMaxWidth().background(if(target==row.id)MaterialTheme.colorScheme.primary.copy(alpha=0.15f)else Color.Transparent)){row.item()}
+                Column{headings[row.id]?.let{Text(stringResource(it),style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=12.dp,bottom=4.dp))};Box(Modifier.fillMaxWidth().background(if(target==row.id)MaterialTheme.colorScheme.primary.copy(alpha=0.15f)else Color.Transparent)){row.item()}}
             }
         }
     }
@@ -248,7 +258,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     var step by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
     val p=c.prefs
     val notificationPermission=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()){}
-    Column(Modifier.fillMaxSize().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally){
+    Column(Modifier.fillMaxSize().padding(horizontal=16.dp,vertical=16.dp),horizontalAlignment=Alignment.CenterHorizontally){
         if(!customize){
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){

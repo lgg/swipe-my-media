@@ -15,6 +15,12 @@ struct AnalysisView:View {
     @State var duel:DuelState?
     @State var revisions:[String:Int64?]=[:]
     @State var confirm=false
+    @State private var warned=false
+    @State private var confirmedSelection=Set<String>()
+    private func losesAllCopies(_ ids:Set<String>)->Bool{
+        let surviving=Set(model.rows.filter{$0.present&&$0.decision != Decision.pending.rawValue&&$0.revised==(revisions[$0.id] ?? nil)}.map(\.id))
+        return AnalysisRules.losesAllCopies(exact,selected:ids,surviving:surviving)
+    }
     @State var preview:AssetRow?
     private let checkpoint=DuelStore()
     private func key(_ group:[Candidate])->String{
@@ -35,28 +41,41 @@ struct AnalysisView:View {
                 if duplicates{
                     if exact.isEmpty{Text(L("no_groups"))}
                     else{
-                        Text(String(format:L("duplicate_summary"),exact.count,byteText(exact.compactMap(\.extraBytes).reduce(0,+))))
-                        Button(L("select_extra")){selected=Set(exact.flatMap{group in group.items.filter{$0.id != group.suggested.id}.map(\.id)})}
+                        let groups=exact.map{group in (group,group.items.compactMap{item -> AssetRow? in
+                            guard var row=model.rows.first(where:{$0.id==item.id&&$0.present&&$0.revised==(revisions[item.id] ?? nil)}) else{return nil}
+                            row.bytes=item.bytes;return row
+                        })}.filter{$0.1.count>1}.map{group,rows in
+                            (DuplicateGroup(digest:group.digest,items:group.items.filter{item in rows.contains{$0.id==item.id}}),rows)
+                        }
+                        let validIDs=Set(groups.flatMap{$0.1}.filter{$0.decision != Decision.pending.rawValue}.map(\.id))
+                        let extras=groups.flatMap{entry in entry.1.filter{$0.id != entry.0.suggested.id}}
+                        if groups.isEmpty{Text(L("no_groups")).onAppear{selected.removeAll()}}
+                        else{
+                        VStack(spacing:8){
+                            AlignedMetrics(values:[groups.count.formatted(),queueSize(extras)],labels:[L("duplicate_groups"),L("extra_copies")])
+                            Button{selected=Set(extras.filter{$0.decision != Decision.pending.rawValue}.map(\.id))}label:{Text(L("auto_select_extra")).multilineTextAlignment(.center).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent)
+                            Text(L("auto_select_explanation")).font(.caption).multilineTextAlignment(.center)
+                        }.padding(12).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
                         GutterScrollView{LazyVStack(alignment:.leading,spacing:12){
-                            ForEach(exact){group in
-                                VStack(alignment:.leading){
-                                    Text(String(format:L("duplicate_summary"),group.items.count,byteText(group.extraBytes)))
-                                    LazyVGrid(columns:[GridItem(.adaptive(minimum:120),spacing:8)],spacing:8){
-                                        ForEach(group.items){item in
-                                            VStack(alignment:.leading,spacing:4){
-                                                ZStack(alignment:.topTrailing){
-                                                    PhotoThumbnail(id:item.id,library:model.photos).aspectRatio(1,contentMode:.fit).onTapGesture{preview=model.rows.first{$0.id==item.id}}
-                                                    Button{if !selected.insert(item.id).inserted{selected.remove(item.id)}}label:{AppIcon(mark:selected.contains(item.id) ? .keep:.empty,label:L("mark_selected")).padding(6).background(.regularMaterial).clipShape(RoundedRectangle(cornerRadius:7))}
-                                                }
-                                                Text(model.rows.first{$0.id==item.id}?.name ?? "").lineLimit(1).font(.caption)
-                                                if item.id==group.suggested.id{Text(L("suggested_keep")).font(.caption)}
-                                            }
-                                        }
+                            ForEach(groups.indices,id:\.self){index in
+                                let (group,rows)=groups[index]
+                                HStack{
+                                    Text(String(format:L("duplicate_group"),index+1)).font(.headline)
+                                    Spacer()
+                                    Text(String(format:L("identical_files"),rows.count)).font(.caption)
+                                    Text(String(format:L("group_total"),queueSize(rows))).font(.caption2).padding(5).background(.primary.opacity(0.06),in:Capsule())
+                                }
+                                LazyVGrid(columns:[GridItem(.adaptive(minimum:245),spacing:8)],spacing:8){
+                                    ForEach(rows){row in
+                                        ReviewCard(row:row,model:model,selected:selected.contains(row.id),toggle:{if row.decision != Decision.pending.rawValue{if !selected.insert(row.id).inserted{selected.remove(row.id)}}},preview:{preview=row},recommended:row.id==group.suggested.id,selectable:row.decision != Decision.pending.rawValue)
                                     }
-                                }.padding().background(.primary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius:12))
+                                }
                             }
-                        }}
-                        Button(L("mark_selected")){confirm=true}.buttonStyle(.borderedProminent).disabled(selected.isEmpty)
+                        }}.padding(.horizontal,-16)
+                        .onChange(of:validIDs){ids in selected.formIntersection(ids)}
+                        SelectionFooter(rows:groups.flatMap{$0.1}.filter{selected.contains($0.id)&&$0.decision != Decision.pending.rawValue}){selected.removeAll()}
+                        Button{confirmedSelection=selected.intersection(validIDs);warned=losesAllCopies(confirmedSelection);confirm=true}label:{Text(L("add_deletion_queue")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent).disabled(selected.intersection(validIDs).isEmpty)
+                        }
                     }
                 }else if seriesIndex>=series.count {Text(L("no_groups"))}
                 else if let duel {
@@ -89,11 +108,12 @@ struct AnalysisView:View {
                     }
                 }
             }
-        }.padding()
+        }.padding(16)
+        .onChange(of:model.rows){rows in if duplicates{selected.formIntersection(Set(rows.filter{$0.present&&$0.decision != Decision.pending.rawValue&&$0.revised==(revisions[$0.id] ?? nil)}.map(\.id)))}}
         .task {
             let analyzer=LocalAnalysis(library:model.photos,database:model.store)
             let ids=Set(model.scoped.map(\.id))
-            let rows=model.rows.filter{ids.contains($0.id)&&$0.decision != Decision.pending.rawValue&&(duplicates||$0.decision==Decision.unsorted.rawValue)}
+            let rows=model.rows.filter{ids.contains($0.id)&&(duplicates||$0.decision==Decision.unsorted.rawValue)}
             revisions=Dictionary(uniqueKeysWithValues:rows.map{($0.id,$0.revised)})
             if duplicates{let result=await analyzer.duplicates(rows,sync:model.preferences.systemFavorites){a,b in progress=a;total=b};exact=result.0;unreadable=result.1}
             else{
@@ -103,9 +123,12 @@ struct AnalysisView:View {
             scanning=false
         }
         .fullScreenCover(item:$preview){FullscreenPreview(row:$0,model:model)}
-        .alert(L(duplicates ? "mark_selected":"duel_confirm"),isPresented:$confirm){
+        .alert(L(duplicates ? (warned ? "no_survivor":"add_deletion_queue"):"duel_confirm"),isPresented:$confirm){
             Button(L("confirm")){
-                if duplicates{if model.commitAnalysis(trash:selected,keep:[],revisions:revisions){dismiss()}}
+                if duplicates{
+                    let groupsToProtect:[Set<String>]=warned ? []:exact.map{Set($0.items.map(\.id))}
+                    if model.commitAnalysis(trash:confirmedSelection,keep:[],revisions:revisions,protectedGroups:groupsToProtect){dismiss()}
+                }
                 else if let duel{
                     let group=series[seriesIndex]
                     let keep=Set(group.map(\.id)).subtracting(duel.selected).subtracting(duel.step.untouched)

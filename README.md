@@ -13,7 +13,7 @@ Your decisions and statistics stay on your device.
 ### Installation
 
 - **Android 11+:** install the [signed APK](https://github.com/lgg/swipe-my-media/releases/latest/download/SwipeMyMedia-android.apk) from GitHub Releases or add the repository in Obtainium.
-- **iOS/iPadOS 16+:** download the [IPA](https://github.com/lgg/swipe-my-media/releases/latest/download/SwipeMyMedia-ios.ipa) for user-side signing or use the installation sources linked from the product page.
+- **iOS/iPadOS 16+:** download the [current IPA from the iOS installation page](https://lgg.github.io/swipe-my-media/#ios) for user-side signing or use the installation sources linked from the product page.
 
 [Installation page](https://lgg.github.io/swipe-my-media/) ·
 [Privacy](docs/PRIVACY.md) · [Development](docs/DEVELOPMENT.md) ·
