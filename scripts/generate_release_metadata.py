@@ -95,11 +95,14 @@ def generate(tag, directory, output, previous=None, previous_release=None, scope
                 if existing:
                     if any(existing.get(k)!=version.get(k) for k in ("downloadURL","size","buildVersion")): raise ValueError("Existing source version differs")
                     app["versions"][0]=existing
+                if not existing and int(version["buildVersion"])<=int(old["versions"][0]["buildVersion"]):raise ValueError("iOS build must advance")
                 app["versions"] += [v for v in old.get("versions", []) if v["version"] != tag[1:]]
+                app={**old,**app}
     source = {"name": "Swipe My Media", "identifier": BUNDLE + ".source",
         "subtitle": SOURCE_DESCRIPTION, "description": SOURCE_DESCRIPTION,
         "iconURL": BASE + "app-icon.png", "website": BASE, "tintColor": "#26B96A",
         "apps": [app], "news": []}
+    if old_source:source={**source,**old_source,"apps":[app]}
     output.mkdir(parents=True, exist_ok=True)
     (output / "source.json").write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
     old_metadata["ios"]=_platform(tag,"ios",ipa,info["CFBundleVersion"])

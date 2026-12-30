@@ -8,6 +8,9 @@ import zipfile
 import plistlib
 from pathlib import Path
 from generate_release_metadata import BASE, digest, generate, normalize
+from verification_provenance import collect_verified, required_jobs
+from release_plan import resolve, version_at
+from site_publication import preserve_website, write_manifest
 
 REPO=os.environ.get("GITHUB_REPOSITORY","")
 NAMES={"android":"SwipeMyMedia-android.apk","ios":"SwipeMyMedia-ios.ipa"}
@@ -20,25 +23,6 @@ def git(*args):
 def fetch(name,destination):
     with urllib.request.urlopen(BASE+name,timeout=30) as response:
         destination.write_bytes(response.read())
-
-def required_jobs(plan,sha,attempts):
-    """Reuse successful jobs only when the exact job, SHA and attempt are known."""
-    latest={}
-    for attempt,jobs in sorted(attempts.items()):
-        for job in jobs:
-            name=job["name"]
-            if job.get("head_sha")!=sha:
-                raise ValueError("Mixed job revision")
-            # An omitted prior successful job is retained; an explicit skipped or
-            # failed execution of a required job does not authorize promotion.
-            latest[name]=(attempt,job)
-    for name in set(["plan","shared",*plan["checks"]]):
-        attempt,job=latest.get(name,(0,{}))
-        if job.get("conclusion")!="success":
-            raise ValueError("Required job not successfully verified: "+name)
-    if plan["run_attempt"]!=latest["plan"][0]:
-        raise ValueError("Plan artifact attempt mismatch")
-    return latest
 
 def check_artifact_provenance(root,platform,sha,tree,attempt):
     for kind,expected in (("sha",sha),("tree",tree)):
@@ -57,30 +41,25 @@ def main():
     git("fetch","origin",sha)
     tree=git("rev-parse","HEAD^{tree}")
     if tree!=git("rev-parse",sha+"^{tree}"): raise ValueError("Verified source tree differs from master")
-    gh("run","download",run_id,"-n","verification-plan","-D","promotion-plan")
-    plan=json.loads(Path("promotion-plan/verification-plan.json").read_text())
-    if plan["run_id"]!=run_id or plan["sha"]!=sha or plan["tree"]!=tree:
-        raise ValueError("Invalid plan provenance")
+    plan,provenance=collect_verified(run_id,sha,tree)
     intent=json.loads(Path("release-intent.json").read_text())
     if sorted(intent["publish"])!=plan["publish"] or intent.get("tag")!=plan["tag"] or intent["base"]!=plan["base"]:
         raise ValueError("Publication intent differs")
     if not plan["publish"] or os.environ.get("PROMOTE_SCOPE")!=",".join(plan["publish"]):
         raise ValueError("Explicit promotion scope must match the verified intent")
-    attempts={}
-    for attempt in range(1,int(run["run_attempt"])+1):
-        page=1;attempts[attempt]=[]
-        while True:
-            batch=api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page={page}")["jobs"]
-            attempts[attempt]+=batch
-            if len(batch)<100: break
-            page+=1
-    latest=required_jobs(plan,sha,attempts)
+    paths=git("diff","--name-only","--no-renames",plan["base"],sha).splitlines()
+    before={p:version_at(plan["base"],p) for p in NAMES}
+    after={p:version_at(sha,p) for p in NAMES}
+    publish,required=resolve(intent,paths,before,after)
+    if publish!=plan["publish"] or not set(required)<=set(plan["checks"]) or {p:list(v) for p,v in after.items()}!=plan["versions"]:
+        raise ValueError("Verified checks or versions differ from actual inputs")
     artifacts=Path("artifacts");artifacts.mkdir()
     native=sorted(set(plan["publish"]) & NAMES.keys())
     for platform in native:
         out=Path(platform+"-verified")
-        gh("run","download",run_id,"-n",platform+"-verified","-D",str(out))
-        check_artifact_provenance(out,platform,sha,tree,latest[platform][0])
+        artifact_run,attempt=provenance[platform]
+        gh("run","download",artifact_run,"-n",platform+"-verified","-D",str(out))
+        check_artifact_provenance(out,platform,sha,tree,attempt)
         package=out/NAMES[platform]
         if digest(package)!=(out/f"{platform}-hash.txt").read_text().strip(): raise ValueError("Artifact digest mismatch")
         if platform=="android":
@@ -114,9 +93,8 @@ def main():
             if info["CFBundleShortVersionString"]!=version or str(info["CFBundleVersion"])!=str(build):
                 raise ValueError("iOS package provenance mismatch")
     if "website" not in plan["publish"]:
-        for path in Path("pages").rglob("*"):
-            if path.is_file() and path.name not in ("source.json","release.json"):
-                fetch(path.relative_to("pages").as_posix(),path)
+        preserve_website(Path("pages"),plan["base"],fetch)
+    write_manifest(Path("pages"))
 
     # Validate untouched platform metadata before a new release is exposed.
     for platform, row in existing.items():

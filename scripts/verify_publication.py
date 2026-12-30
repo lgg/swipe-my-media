@@ -1,5 +1,7 @@
 """Verify the Pages result against the authorized generated metadata and release assets."""
+import hashlib
 import json
+import urllib.parse
 import os
 import subprocess
 import time
@@ -15,15 +17,18 @@ def main():
     directory=Path("expected")
     expected=json.loads((directory/"pages/release.json").read_text())
     source=(directory/"pages/source.json").read_bytes()
+    manifest=(directory/"pages/site-manifest.json").read_bytes()
     for attempt in range(12):
         try:
-            if json.loads(fetch("release.json"))==expected and json.loads(fetch("source.json"))==json.loads(source):
+            if fetch("release.json")== (directory/"pages/release.json").read_bytes() and fetch("source.json")==source and fetch("site-manifest.json")==manifest:
                 break
         except Exception:
             pass
         time.sleep(10)
     else: raise ValueError("Published source or metadata differs")
-    for route in ("","app-icon.png","install.js","style.css"):fetch(route)
+    for route,sha in json.loads(manifest)["files"].items():
+        if hashlib.sha256(fetch(urllib.parse.quote(route,safe="/"))).hexdigest()!=sha:
+            raise ValueError("Published website content differs: "+route)
     platforms=normalize(expected)
     repo=os.environ["GITHUB_REPOSITORY"]
     plan=json.loads((directory/"publication-plan.json").read_text())

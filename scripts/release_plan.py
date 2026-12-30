@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from verification_provenance import paged, trusted_run, collect_verified, expansion, attempts_for, latest_jobs
 
 COMPONENTS = {"android", "ios", "website"}
 VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
@@ -27,7 +28,7 @@ def checks_for(paths, publish):
             required.add("ios")
         elif path.startswith("pages/"):
             required.add("website")
-        elif path.startswith(("shared/", "licenses/", ".github/workflows/")) or path in ("scripts/release_plan.py","scripts/promote_release.py","scripts/verify_publication.py"):
+        elif path.startswith(("shared/", "licenses/", ".github/workflows/")) or path in ("scripts/release_plan.py","scripts/promote_release.py","scripts/verify_publication.py","scripts/verification_provenance.py","scripts/site_publication.py"):
             required.update(COMPONENTS)
         elif path.startswith(("scripts/tests/test_install","scripts/generate_release_metadata.py","scripts/tests/test_metadata.py")):
             required.add("website")
@@ -62,15 +63,38 @@ def plan():
         raise ValueError("Intent base must be an ancestor of the verified source")
     if base != git("merge-base","origin/master",sha):
         raise ValueError("Intent base differs from actual master merge base")
-    paths = git("diff","--name-only",base,sha).splitlines()
+    paths = git("diff","--name-only","--no-renames",base,sha).splitlines()
     before = {p: version_at(base,p) for p in ("android","ios")}
     after = {p: version_at(sha,p) for p in ("android","ios")}
     publish, checks = resolve(intent,paths,before,after)
     return dict(publish=publish,checks=checks,tag=intent.get("tag"),base=base,sha=sha,tree=git("rev-parse","HEAD^{tree}"),versions=after,run_id=os.environ.get("GITHUB_RUN_ID"),run_attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT","1")))
 
+def schedule(result):
+    run_id=result["run_id"]
+    if not run_id or not run_id.isdecimal() or not os.environ.get("GITHUB_REF","").startswith("refs/heads/verify/"):
+        raise ValueError("Only audited verify/ revisions may run")
+    prior=os.environ.get("PRIOR_RUN_ID","")
+    requested=os.environ.get("ADDITIONAL_CHECKS","")
+    past=sorted((r for r in paged(f"actions/workflows/ci.yml/runs?head_sha={result['sha']}","workflow_runs")
+                 if int(r["id"])<int(run_id) and trusted_run(r,result["sha"])),key=lambda r:r["id"])
+    result.update(reuse_run_id=None,execute=sorted(set(result["checks"])|{"shared"}))
+    if past:
+        successful=[r for r in past if r["conclusion"]=="success"]
+        if not prior.isdecimal() or not requested or not successful or str(successful[-1]["id"])!=prior:
+            raise ValueError("Verification exists; retry failed jobs or extend the latest successful exact-SHA run")
+        for r in past:
+            if int(r["id"])>int(prior) and (r["status"]!="completed" or
+                latest_jobs(attempts_for(str(r["id"]),r),result["sha"]).get("plan",(0,{}))[1].get("conclusion")=="success"):
+                raise ValueError("An extension already exists; retry its failed jobs")
+        previous,_=collect_verified(prior,result["sha"],result["tree"])
+        result["checks"],result["execute"]=expansion(result,previous,set(requested.split(",")))
+        result["reuse_run_id"]=prior
+    elif prior or requested:raise ValueError("No previous verification to expand")
+    return result
+
 if __name__ == "__main__":
-    result=plan()
+    result=schedule(plan())
     Path("verification-plan.json").write_text(json.dumps(result,indent=2)+"\n")
     with open(os.environ["GITHUB_OUTPUT"],"a") as out:
-        for component in COMPONENTS:
-            out.write(f"{component}={'true' if component in result['checks'] else 'false'}\n")
+        for component in COMPONENTS|{"shared"}:
+            out.write(f"{component}={'true' if component in result['execute'] else 'false'}\n")

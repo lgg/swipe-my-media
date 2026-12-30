@@ -40,3 +40,13 @@ class PromotionTests(unittest.TestCase):
             for sha,tree,attempt in ((SHA,TREE,1),("c"*40,TREE,2),(SHA,"c"*40,2)):
                 with self.assertRaises(ValueError):
                     check_artifact_provenance(root,"android",sha,tree,attempt)
+
+    def test_expansion_runs_only_missing_check(self):
+        from verification_provenance import expansion
+        baseline=dict(sha=SHA,tree=TREE,base="c"*40,publish=["android"],tag="v1.1.0",versions={"android":["1.1.0",6],"ios":["1.0.4",5]},checks=["android"])
+        self.assertEqual(expansion(baseline,baseline,{"website"}),(["android","website"],["website"]))
+        for extra in (set(),{"android"},{"unknown"}):
+            with self.assertRaises(ValueError):expansion(baseline,baseline,extra)
+        with self.assertRaises(ValueError):expansion({**baseline,"tree":"d"*40},baseline,{"ios"})
+        plan={"checks":["android","website"],"execute":["website"],"run_attempt":1}
+        self.assertEqual(set(required_jobs(plan,SHA,{1:[job("plan"),job("website"),job("android","skipped"),job("shared","skipped")]})),{"plan","website","android","shared"})

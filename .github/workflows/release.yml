@@ -51,6 +51,7 @@ jobs:
             publication-plan.json
             pages/release.json
             pages/source.json
+            pages/site-manifest.json
   pages:
     needs: promote
     environment:
