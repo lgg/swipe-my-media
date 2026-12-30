@@ -22,6 +22,7 @@ data class Source(val relativePath: String = "DCIM/", val recursive: Boolean = t
     init { require(relativePath.isNotEmpty() && relativePath.endsWith("/") && !relativePath.startsWith("/") && relativePath.split('/').none { it==".." || it=="." }) }
     fun contains(path: String) = if (recursive) path.startsWith(relativePath) else path == relativePath
     fun contains(row:AssetRow)=(volume==null||row.id.substringBefore(':')==volume)&&contains(row.source)
+    fun visibleFile(path:String,name:String)=contains(path)&&path.split('/').none{it.startsWith(".")}&&!name.startsWith(".")
 }
 
 class MediaStoreLibrary(private val context: Context) {
@@ -57,14 +58,25 @@ class MediaStoreLibrary(private val context: Context) {
                 MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
             val cursor = resolver.query(uri,projection,where,args,"${MC._ID} ASC") ?: error("Media index unavailable")
             cursor.use {
-                discovered+=it.count;onDiscovered(if(volumes.size==1)discovered else 0)
+                // Count only eligible rows, not cursor rows that will be skipped below.
+                // Multi-volume snapshots remain indeterminate until all volumes have been read.
+                if(volumes.size==1){
+                    while(it.moveToNext()){
+                        coroutineContext.ensureActive()
+                        val path=it.getString(1) ?: continue
+                        val name=it.getString(2) ?: ""
+                        if(source.visibleFile(path,name))discovered++
+                    }
+                    it.moveToPosition(-1)
+                    validate();onDiscovered(discovered)
+                }else onDiscovered(0)
                 val batch=ArrayList<AssetRow>(256)
                 while(it.moveToNext()) {
                     coroutineContext.ensureActive()
                     fun number(index:Int) = if(it.isNull(index)) null else it.getLong(index)
                     val id=it.getLong(0); val path=it.getString(1) ?: continue
                     val name=it.getString(2) ?: ""
-                    if(!source.contains(path) || path.split('/').any { part -> part.startsWith(".") } || name.startsWith(".")) continue
+                    if(!source.visibleFile(path,name)) continue
                     val video=isVideo(it.getInt(9))
                     val folder=path.lowercase().replace("_","").replace(" ","")
                     val lowerName=name.lowercase()

@@ -79,6 +79,9 @@ def load_plan(run_id):
         plan=json.loads((Path(tmp)/"verification-plan.json").read_text())
     if (str(plan["run_id"]),plan["sha"],plan["tree"],plan["run_attempt"])!=(str(run_id),sha,git("rev-parse",sha+"^{tree}"),jobs["plan"][0]):
         raise ValueError("Invalid plan provenance")
+    intent=json.loads(git("show",f"{sha}:release-intent.json"))
+    if (plan["base"],plan["publish"],plan["tag"])!=(intent["base"],sorted(intent["publish"]),intent.get("tag")):
+        raise ValueError("Prior plan differs from source release intent")
     if not set(plan["checks"])<=COMPONENTS or not set(plan.get("execute",["shared",*plan["checks"]]))<=JOBS:
         raise ValueError("Invalid verification scope")
     if "fingerprints" in plan and plan["fingerprints"]!=fingerprints_at(sha):
@@ -91,6 +94,9 @@ def native_artifact(run_id,name):
              if a["name"]==name+"-verified" and not a.get("expired")]
     if len(matches)!=1:raise ValueError("Native artifact unavailable or ambiguous: "+name)
     a=matches[0]
+    origin=a.get("workflow_run") or {}
+    if origin and str(origin.get("id"))!=str(run_id):raise ValueError("Artifact belongs to another run")
+    if a.get("digest") and not re.fullmatch(r"sha256:[a-f0-9]{64}",a["digest"]):raise ValueError("Invalid artifact digest")
     return {"artifact_id":a["id"],"artifact_digest":a.get("digest")}
 
 def direct_proof(run_id,name,target,branch):

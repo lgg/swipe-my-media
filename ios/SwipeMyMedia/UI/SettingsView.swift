@@ -133,7 +133,8 @@ struct SettingsView:View {
             .background(colors == .dark ? Color(rgb:0x171717):Color(rgb:0xF0F0F0),in:RoundedRectangle(cornerRadius:12))
             .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(searchFocused ? Color.interactiveAccent(model.preferences.accent,scheme:colors):Color.secondary.opacity(0.35),lineWidth:1))
             .background(GeometryReader{geo in Color.clear.preference(key:SearchFrameKey.self,value:geo.frame(in:.global))})
-            ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(categories,id:\.self){group in Button(L(group)){searchFocused=false;category=group;changeQuery("")}.buttonStyle(.bordered).tint(category==group ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)}}}
+            .padding(.horizontal,16)
+            ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(categories,id:\.self){group in Button(L(group)){searchFocused=false;category=group;changeQuery("")}.buttonStyle(.bordered).tint(category==group ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)}}.padding(.horizontal,16)}
             ScrollViewReader{proxy in
                 GutterScrollView{
                     LazyVStack(alignment:.leading,spacing:16){
@@ -161,7 +162,7 @@ struct SettingsView:View {
                     }else{proxy.scrollTo("settings-top",anchor:.top)}
                 }
             }
-        }.padding(.horizontal,16)
+        }
         .task{if model.settingsSwipeTarget{category="sorting";query="";target="up";scrollRequest=UUID();model.settingsSwipeTarget=false}}
         .contentShape(Rectangle())
         .onPreferenceChange(SearchFrameKey.self){searchFrame=$0}
@@ -248,7 +249,7 @@ struct SetupView:View{
             }else{
                 let labels=["appearance","access","wizard_swipes","wizard_catalogs","album_favorites","playback","achievements","notifications"]
                 let descriptions=["wizard_appearance_description","wizard_access_description","wizard_swipes_description","wizard_catalogs_description","wizard_albums_description","wizard_playback_description","wizard_achievements_description","wizard_notifications_description"]
-                ProgressView(value:Double(step+1)/Double(labels.count))
+                ProgressView(value:Double(step+1)/Double(labels.count)).padding(.horizontal,16)
                 GutterScrollView{VStack(alignment:.leading,spacing:14){
                     Text(L(labels[step])).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Text(L(descriptions[step])).font(.subheadline)
@@ -304,9 +305,9 @@ struct SetupView:View{
                         Button(L(step==7 ? "finish_setup":"continue_label")){if step==7{finish()}else{step+=1}}.buttonStyle(.borderedProminent)
                         HStack{Button(L("back")){if step>0{step-=1}else{customize=false}};Spacer();Button(L("skip")){if step==7{finish()}else{step+=1}}}
                     }
-                }
+                }.padding(.horizontal,16)
             }
-        }.padding(24)
+        }.padding(.vertical,16)
     }
 }
 

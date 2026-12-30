@@ -42,7 +42,7 @@ struct IconButton:View{
 }
 struct Metric:View{
     let number:String;let label:String
-    var body:some View{VStack(spacing:3){Text(number).font(.title2.monospacedDigit());Text(label).font(.caption).multilineTextAlignment(.center)}.frame(maxWidth:.infinity)}
+    var body:some View{VStack(spacing:3){Text(number).font(.title2.weight(.medium).monospacedDigit()).multilineTextAlignment(.center);Text(label).font(.caption).multilineTextAlignment(.center)}.frame(maxWidth:.infinity)}
 }
 private struct MetricValueHeight:PreferenceKey{
     static var defaultValue:CGFloat=44
@@ -106,7 +106,7 @@ struct SwipeRoot:View{
                         case .statistics: Statistics(model:model)
                         case .settings: SettingsView(model:model,wizard:{wizard=true})
                         case .guide: GuideView(model:model)
-                        case .history: GutterScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();VStack(alignment:.trailing){Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption);if row.undone||row.invalidated{Text(L(row.undone ? "action_undone":"undo_unavailable")).font(.caption)}}}}}.padding()}
+                        case .history: GutterScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();VStack(alignment:.trailing){Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption);if row.undone||row.invalidated{Text(L(row.undone ? "action_undone":"undo_unavailable")).font(.caption)}}}}}}
                         case .achievements: AchievementsView(model:model)
                         }
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -175,7 +175,7 @@ struct SummaryView:View{
             }
             if model.indexStatus{
                 VStack(spacing:4){
-                    if model.indexDone{ProgressView(value:1);Text(L("index_complete"))}
+                    if model.indexDone{ProgressView(value:1);HStack(spacing:4){Image(systemName:"checkmark.circle").foregroundStyle(Color.accentColor).accessibilityHidden(true);Text(L("index_complete"))}}
                     else if model.indexFull&&model.indexedTotal>0{ProgressView(value:Double(model.indexingCount)/Double(model.indexedTotal));Text(String(format:L("index_full_progress"),model.indexingCount,model.indexedTotal))}
                     else{ProgressView();Text(L(model.indexFull ? "index_indexing":"index_updating_progress"))}
                 }.font(.caption).frame(maxWidth:.infinity)
@@ -227,7 +227,7 @@ struct HomeView:View{
                 }
                 if model.preferences.mode == .size && model.scoped.contains(where:{$0.bytes==nil}){VStack(alignment:.leading){Text(L("size_incomplete")).font(.caption).foregroundStyle(.secondary);if model.sizeChecking{HStack{ProgressView(value:Double(model.sizeProgress)/Double(max(1,model.sizeTotal)));Button(L("cancel")){model.cancelSizeCheck()}}}else{Button(L("check_local_sizes")){model.checkNextSizes()}.disabled(!model.scoped.contains{ $0.bytes==nil && model.localAvailability[$0.id] != false })}}}
                     let catalogs=model.catalogs
-                    if catalogs.isEmpty && !model.syncing{Text(L("no_media")).padding()}
+                    if catalogs.isEmpty && !model.syncing{Text(L("no_media")).padding(.vertical)}
                     let visible=catalogs.filter{!model.preferences.hideCompleted || !$0.complete}
                     catalogGrid(visible.filter{!$0.complete})
                     if visible.contains(where:{ $0.complete }){
@@ -602,10 +602,10 @@ struct AlbumPicker:View{
                         if multi{if !selection.insert(album.id).inserted{selection.remove(album.id)}}else{select([album.id])}
                     }
                 }
-            }}
+            }}.padding(.horizontal,-16)
             HStack{TextField(L("new_album"),text:$name).textFieldStyle(.roundedBorder);IconButton(mark:.add,label:L("new_album")){Task{if let id=await model.createAlbum(name){select([id])}}}.disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
             if multi{Button(L("confirm")){select(selection)}.disabled(selection.isEmpty)}
-        }.padding()
+        }.padding(.horizontal,16).padding(.vertical,8)
     }
 }
 struct SortedReview:View{
@@ -620,8 +620,8 @@ struct SortedReview:View{
                 ForEach(model.rows.filter{row in catalog.assets.contains{$0.id==row.id}&&row.decision != Decision.unsorted.rawValue}){row in
                     VStack{PhotoThumbnail(id:row.id,library:model.photos,revision:row.revised).frame(height:100).onTapGesture{preview=row};Button(L("reset_item")){reset=[row.id]}}
                 }
-            }}
-        }.padding()
+            }}.padding(.horizontal,-16)
+        }.padding(.horizontal,16).padding(.vertical,8)
         .alert(L("sorting_reset_prompt"),isPresented:Binding(get:{reset != nil},set:{if !$0{reset=nil}})){
             Button(L("reset"),role:.destructive){if let reset{model.resetSorting(reset)};reset=nil}
             Button(L("cancel"),role:.cancel){reset=nil}
@@ -766,7 +766,6 @@ struct Statistics:View{
                 Metric(number:model.lifetime.filter{$0.trashed && ($0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue)}.count.formatted(),label:L("photos"))
                 Metric(number:model.lifetime.filter{$0.trashed && ($0.kind==MediaKind.video.rawValue||$0.kind==MediaKind.screenRecording.rawValue)}.count.formatted(),label:L("videos"))
             }
-            Metric(number:byteText(knownVolume(model.lifetime)),label:L("volume"))
             Metric(number:model.lifetime.filter(\.albumAssigned).count.formatted(),label:L("album_count"))
             Metric(number:model.catalogCompletions.formatted(),label:L("completed_catalogs"))
             if model.preferences.achievements{Metric(number:model.unlocked.count.formatted(),label:L("achievements"))}
@@ -861,7 +860,7 @@ struct AchievementsView:View{
     @Environment(\.dynamicTypeSize) var typeSize
     var body:some View{
         GutterScrollView{
-            if !model.preferences.achievements || model.unlocked.isEmpty{Text(L("no_achievements")).padding(16)}
+            if !model.preferences.achievements || model.unlocked.isEmpty{Text(L("no_achievements")).padding(.vertical,16)}
             else if model.unlocked.count==1,let key=model.unlocked.first{
                 card(key).frame(maxWidth:180).frame(maxWidth:.infinity)
             }else{

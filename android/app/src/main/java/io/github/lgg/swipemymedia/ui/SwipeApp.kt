@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -64,6 +65,11 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.style.TextDecoration
 
 @Composable fun SwipeTheme(prefs:Preferences,content:@Composable () -> Unit){
     val dark=when(prefs.theme){Theme.SYSTEM->isSystemInDarkTheme();Theme.AMOLED->true;Theme.LIGHT->false}
@@ -137,7 +143,7 @@ fun bytesText(value:Long?):String?=value?.let{
             OutlinedButton(onClick={expanded=true},shape=RoundedCornerShape(10.dp)){Text(label(selected));Spacer(Modifier.width(6.dp));AppIcon(Mark.DOWN,"",Modifier.size(16.dp))}
         }
         DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}){
-            values.forEach{item->DropdownMenuItem(text={Text(label(item))},onClick={choose(item);expanded=false})}
+            values.forEach{item->val chosen=item==selected;DropdownMenuItem(text={Text(label(item),color=if(chosen)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)},trailingIcon={if(chosen)AppIcon(Mark.KEEP,"",Modifier.size(20.dp),MaterialTheme.colorScheme.primary)},modifier=Modifier.semantics{this.selected=chosen},onClick={choose(item);expanded=false})}
         }
     }
 }
@@ -333,7 +339,7 @@ fun bytesText(value:Long?):String?=value?.let{
             }
         }
         if(c.indexStatus)Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
-            if(c.indexDone){CleanProgress(1f);Text(stringResource(R.string.index_complete),style=MaterialTheme.typography.bodySmall)}
+            if(c.indexDone){CleanProgress(1f);Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){AppIcon(Mark.CHECK_CIRCLE,"",Modifier.size(16.dp),MaterialTheme.colorScheme.primary);Text(stringResource(R.string.index_complete),style=MaterialTheme.typography.bodySmall)}}
             else if(c.indexFull&&c.discovered>0){CleanProgress(c.indexed.toFloat()/c.discovered);Text(stringResource(R.string.index_full_progress,c.indexed,c.discovered),style=MaterialTheme.typography.bodySmall)}
             else{LinearProgressIndicator(Modifier.fillMaxWidth());Text(stringResource(if(c.indexFull)R.string.index_indexing else R.string.index_updating_progress),style=MaterialTheme.typography.bodySmall)}
         }
@@ -371,7 +377,7 @@ fun bytesText(value:Long?):String?=value?.let{
         Text(stringResource(R.string.count_total,done,total),style=MaterialTheme.typography.bodySmall)
     }
 }
-@Composable fun Metric(number:String,label:String,modifier:Modifier=Modifier){Column(modifier,horizontalAlignment=Alignment.CenterHorizontally){Text(number,style=MaterialTheme.typography.titleLarge);Text(label,style=MaterialTheme.typography.bodySmall)}}
+@Composable fun Metric(number:String,label:String,modifier:Modifier=Modifier){Column(modifier,horizontalAlignment=Alignment.CenterHorizontally){Text(number,style=MaterialTheme.typography.titleLarge.copy(fontFeatureSettings="tnum",fontWeight=androidx.compose.ui.text.font.FontWeight.Medium),textAlign=androidx.compose.ui.text.style.TextAlign.Center);Text(label,style=MaterialTheme.typography.bodySmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)}}
 @Composable fun Thumbnail(row:AssetRow,modifier:Modifier=Modifier){
     val context=LocalContext.current
     val image by produceState<Bitmap?>(null,row.id,row.uri,row.revised){value=null;value=withContext(Dispatchers.IO){MediaStoreLibrary(context).reviewThumbnail(row)}}
@@ -644,7 +650,7 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
     var preview by remember{mutableStateOf<AssetRow?>(null)}
     val rows=c.pending
     val currentIDs=rows.mapTo(HashSet()){it.id}
-    LaunchedEffect(currentIDs){selected=selected.intersect(currentIDs)}
+    LaunchedEffect(currentIDs){selected=selected.intersect(currentIDs);returnIDs=returnIDs?.intersect(currentIDs)?.takeIf{it.isNotEmpty()}}
     val selection=rows.filter{it.id in selected}
     var period by remember { mutableStateOf<String?>(null) }
     val groups=rows.groupBy{it.created?.let{date->java.time.YearMonth.from(Instant.ofEpochMilli(date).atZone(ZoneId.systemDefault()))}}
@@ -684,7 +690,7 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
             Button({c.prepareTrash(selection,native)},enabled=!c.busy&&selection.isNotEmpty()&&selection.all{it.present},modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error,contentColor=MaterialTheme.colorScheme.onError)){Text(trashLabel)}
         }
     }
-    returnIDs?.let{ids->
+    returnIDs?.intersect(currentIDs)?.takeIf{it.isNotEmpty()}?.let{ids->
         val title=if(individual)stringResource(R.string.mark_unsorted_question)else (if(ids.size==1)stringResource(R.string.return_one_count)else stringResource(R.string.return_count,ids.size))+"?"
         AlertDialog(onDismissRequest={returnIDs=null},title={Text(title)},text={Column{
             Text(if(individual)stringResource(R.string.return_one_explanation)else stringResource(R.string.bulk_return_prompt,ids.size))
@@ -699,7 +705,6 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
         Summary(c)
         Row{Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.PHOTO.name||it.kind==Kind.SCREENSHOT.name)}.toString(),stringResource(R.string.photos),Modifier.weight(1f));Metric(c.lifetime.count{it.trashed&&(it.kind==Kind.VIDEO.name||it.kind==Kind.SCREEN_RECORDING.name)}.toString(),stringResource(R.string.videos),Modifier.weight(1f))}
-        Metric(bytesText(knownVolume(c.lifetime))?:stringResource(R.string.unknown_size),stringResource(R.string.volume),Modifier.fillMaxWidth())
         Metric(c.lifetime.count{it.albumAssigned}.toString(),stringResource(R.string.album_count),Modifier.fillMaxWidth())
         Metric(c.catalogCompletions.size.toString(),stringResource(R.string.completed_catalogs),Modifier.fillMaxWidth())
         if(c.prefs.achievements)Metric(c.unlocked.size.toString(),stringResource(R.string.achievements),Modifier.fillMaxWidth())
@@ -738,11 +743,12 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
                         Text("–",color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if(id==R.string.guide_settings_prefix){
                             val prefix=stringResource(id);val link=stringResource(R.string.settings)
+                            val linkColor=MaterialTheme.colorScheme.primary
                             val annotated=androidx.compose.ui.text.buildAnnotatedString{
-                                append(prefix);append(" ");pushStringAnnotation("settings","swipes")
-                                pushStyle(androidx.compose.ui.text.SpanStyle(color=MaterialTheme.colorScheme.primary,textDecoration=androidx.compose.ui.text.style.TextDecoration.Underline));append(link);pop();pop()
+                                append(prefix);append(" ")
+                                withLink(LinkAnnotation.Clickable("settings",TextLinkStyles(style=SpanStyle(color=linkColor,textDecoration=TextDecoration.Underline)),linkInteractionListener={c.openSwipeSettings()})){append(link)}
                             }
-                            androidx.compose.foundation.text.ClickableText(annotated,style=MaterialTheme.typography.bodyMedium.copy(color=MaterialTheme.colorScheme.onSurface),onClick={offset->if(annotated.getStringAnnotations("settings",offset,offset).isNotEmpty())c.openSwipeSettings()})
+                            Text(annotated,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
                         }else Text(stringResource(id),modifier=Modifier.weight(1f))
                     }
                 }

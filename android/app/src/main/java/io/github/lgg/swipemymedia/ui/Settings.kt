@@ -258,7 +258,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     var step by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
     val p=c.prefs
     val notificationPermission=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()){}
-    Column(Modifier.fillMaxSize().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally){
+    Column(Modifier.fillMaxSize().padding(horizontal=16.dp,vertical=16.dp),horizontalAlignment=Alignment.CenterHorizontally){
         if(!customize){
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
