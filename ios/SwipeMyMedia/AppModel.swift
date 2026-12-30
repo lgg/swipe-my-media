@@ -53,6 +53,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     @Published var indexFailed=false
     @Published var indexChecked=false
     private var indexHide:Task<Void,Never>?
+    private var meaningfulPending=false
+    private var fullPending=false
     private var scanGeneration=UUID()
     private var refreshPlan=MediaRefreshPlan()
     private var photoBaseline:PHFetchResult<PHAsset>?
@@ -255,7 +257,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         if mediaAuthorization != authorization{mediaAuthorization=authorization}
         if authorization != lastAuthorization{
             lastAuthorization=authorization
-            scanComplete=false;indexChecked=false;indexFailed=false;indexHide?.cancel();indexStatus=false;indexDone=false;localAvailability.removeAll()
+            scanComplete=false;indexChecked=false;indexFailed=false;indexHide?.cancel();indexStatus=false;indexDone=false;meaningfulPending=false;fullPending=false;localAvailability.removeAll()
             photoBaseline=nil;refreshPlan.requireFull()
             if syncing{scanTask?.cancel()}
             observe()
@@ -275,7 +277,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         }
         let fullScan:Bool
         if case .full=work{fullScan=true}else{fullScan=false}
-        indexFull=fullScan;indexFailed=false
+        indexFull=fullScan;fullPending=fullPending||fullScan;indexFailed=false
         syncing=true;scanComplete=false;indexingCount=0;indexedTotal=0
         if fullScan{indexHide?.cancel();indexStatus=true;indexDone=false}
         let photoLibrary=photos
@@ -289,7 +291,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 func progress(_ count:Int,_ total:Int,_ show:Bool){
                     Task{@MainActor in
                         guard let self,self.scanGeneration==generation,self.syncing,PhotoLibrary.authorization==authorization else{return}
-                        self.indexingCount=count;self.indexedTotal=total;if show{self.indexHide?.cancel();self.indexStatus=true;self.indexDone=false}
+                        self.indexingCount=count;self.indexedTotal=total;if show{self.meaningfulPending=true;self.indexChecked=false;self.indexHide?.cancel();self.indexStatus=true;self.indexDone=false}
                     }
                 }
                 switch work{
@@ -340,12 +342,16 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                 let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
                 try Task.checkCancellation()
                 guard PhotoLibrary.authorization==authorization else{throw CancellationError()}
+                scanGeneration=UUID() // Reject delayed progress from the completed worker.
                 scanComplete=access && !refreshPlan.pending
                 indexingCount=result.0;indexedTotal=result.0
-                indexChecked=access&&fullAccess
-                if indexChecked && (fullScan||result.1>0){
+                meaningfulPending=meaningfulPending||result.1>0
+                indexChecked=scanComplete&&fullAccess
+                if indexChecked && (fullPending||meaningfulPending){
                     indexDone=true;indexStatus=true;indexHide?.cancel()
-                    indexHide=Task{try? await Task.sleep(nanoseconds:fullScan ? 30_000_000_000:10_000_000_000);if !Task.isCancelled{indexStatus=false}}
+                    let hold=IndexTiming.holdNanoseconds(full:fullPending)
+                    meaningfulPending=false;fullPending=false
+                    indexHide=Task{try? await Task.sleep(nanoseconds:hold);if !Task.isCancelled{indexStatus=false}}
                 }else if !indexChecked{indexHide?.cancel();indexStatus=false;indexDone=false}
                 switch work{
                 case .full:reload()
@@ -354,8 +360,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
                     try applyAffected(result.2,missing:result.3,store:store)
                 }
                 successful=true
-            }catch is CancellationError{scanComplete=false;refreshPlan.retry(work)}
-            catch{scanComplete=false;refreshPlan.retry(work);problem=L("error_scan");indexHide?.cancel();indexStatus=false;indexDone=false;indexChecked=false;indexFailed=true}
+            }catch is CancellationError{scanComplete=false;indexChecked=false;indexDone=false;indexStatus=false;indexHide?.cancel();refreshPlan.retry(work)}
+            catch{scanComplete=false;refreshPlan.retry(work);problem=L("error_scan");indexHide?.cancel();indexStatus=false;indexDone=false;indexChecked=false;indexFailed=true;meaningfulPending=false;fullPending=false}
             syncing=false;scanTask=nil
             // Retry immediately after authorization change or successful work with a queued delta.
             // On a genuine I/O failure retain the incomplete plan for the next event/foreground entry.

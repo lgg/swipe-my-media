@@ -69,6 +69,8 @@ import kotlinx.coroutines.launch
                     val currentGroups=exact.map{g->g to g.items.mapNotNull{candidate->known[candidate.id]?.takeIf{row->row.present&&row.revised==revisions[row.id]}?.copy(bytes=candidate.bytes)}}.filter{it.second.size>1}.map{(group,rows)->DuplicateGroup(group.digest,group.items.filter{item->rows.any{it.id==item.id}}) to rows}
                     val validIDs=currentGroups.flatMap{(_,items)->items.filter{it.decision!=Decision.PENDING.name}.map{it.id}}.toSet()
                     LaunchedEffect(validIDs){selected=selected.intersect(validIDs)}
+                    if(currentGroups.isEmpty())Text(stringResource(R.string.no_groups))
+                    else{
                     val selectedRows=currentGroups.flatMap{it.second}.filter{it.id in selected&&it.id in validIDs}
                     val extras=currentGroups.flatMap{(g,items)->items.filter{it.id!=g.suggested.id}}
                     Card(Modifier.fillMaxWidth()){
@@ -81,7 +83,7 @@ import kotlinx.coroutines.launch
                             Text(stringResource(R.string.auto_select_explanation),style=MaterialTheme.typography.bodySmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                         }
                     }
-                    LazyVerticalGrid(columns=GridCells.Adaptive(166.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    LazyVerticalGrid(columns=GridCells.Adaptive(245.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         currentGroups.forEachIndexed{index,(group,items)->
                             item(key="group:"+group.digest,span={GridItemSpan(maxLineSpan)}){
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -98,6 +100,7 @@ import kotlinx.coroutines.launch
                     }
                     SelectionFooter(selectedRows){selected=emptySet()}
                     Button({confirm=true},enabled=selectedRows.isNotEmpty()&&!submitting,modifier=Modifier.fillMaxWidth()){Text(stringResource(R.string.add_deletion_queue))}
+                    }
                 }
             }else if(seriesIndex>=series.size)Text(stringResource(R.string.no_groups))
             else{

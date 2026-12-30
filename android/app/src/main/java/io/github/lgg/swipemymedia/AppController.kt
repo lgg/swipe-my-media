@@ -96,13 +96,17 @@ class AppController(application: Application,private val savedState:SavedStateHa
     private val refreshGate=RefreshGate()
     private val batchLock=Mutex()
     private var indexHide:Job?=null
+    private var lastStamp:Map<String,MediaStoreLibrary.MediaStamp>?=null
+    private var meaningfulPending=false
+    private var fullPending=false
+    private class ProviderChanged:Exception()
     var discovered by mutableIntStateOf(0);private set
     var indexStatus by mutableStateOf(false);private set
     var indexDone by mutableStateOf(false);private set
     var indexFull by mutableStateOf(false);private set
     var indexFailed by mutableStateOf(false);private set
     var indexChecked by mutableStateOf(false);private set
-    private fun invalidateIndex(){indexHide?.cancel();indexStatus=false;indexDone=false;indexChecked=false;indexFailed=false}
+    private fun invalidateIndex(){lastStamp=null;meaningfulPending=false;fullPending=false;indexHide?.cancel();indexStatus=false;indexDone=false;indexChecked=false;indexFailed=false}
     val currentSource get()=Source(prefs.source,prefs.recursive,prefs.sourceVolume)
     val activeRows by derivedStateOf{val source=currentSource;rows.filter{source.contains(it)}}
     val media by derivedStateOf{MediaRules.eligible(activeRows.filter{it.present}.map{it.media(prefs.systemFavorites)},prefs.eligibility)}
@@ -157,21 +161,35 @@ class AppController(application: Application,private val savedState:SavedStateHa
         val permissionSnapshot=permissions
         val source=currentSource
         scan=viewModelScope.launch(start=CoroutineStart.LAZY) {
-            syncing=true;scanComplete=false;indexed=0;discovered=0;indexFailed=false;indexFull=!indexChecked
+            syncing=true;scanComplete=false;indexed=0;discovered=0;indexFailed=false;indexFull=lastStamp==null
             if(indexFull){indexHide?.cancel();indexDone=false;indexStatus=true}
             try {
                 recoverInterrupted()
+                val stamp=library.snapshotStamp()
+                suspend fun verifyStamp(){
+                    currentCoroutineContext().ensureActive()
+                    val current=library.snapshotStamp()
+                    withContext(Dispatchers.Main){
+                        if(generation!=accessGeneration)throw CancellationException("Access changed")
+                        if(current!=stamp)throw ProviderChanged()
+                    }
+                }
+                if(stamp==lastStamp&&!meaningfulPending&&!fullPending&&mediaAccessState==MediaAccessState.FULL){
+                    scanComplete=!refreshGate.pending;indexChecked=scanComplete;return@launch
+                }
                 val previous=state.dao.trackedAssets().filter{source.contains(it)||it.decision==Decision.PENDING.name}.associateBy{it.id}
                 val seen=HashSet<String>()
                 var changed=0
-                val first=indexFull
-                library.enumerate(source,known=previous,onDiscovered={total->withContext(Dispatchers.Main){discovered=total;if(first&&total>0){indexStatus=true;indexDone=false}}}){batch,count->
+                val first=indexFull||fullPending
+                fullPending=first
+                library.enumerate(source,known=previous,onDiscovered={total->withContext(Dispatchers.Main){discovered=total;if(first&&total>0){indexStatus=true;indexDone=false}}},validate={verifyStamp()}){batch,count->
                     withContext(Dispatchers.Main){if(generation!=accessGeneration)throw CancellationException("Access changed")}
                     changed+=state.reconcile(batch)
                     seen.addAll(batch.map{it.id})
-                    withContext(Dispatchers.Main){indexed=count;if(changed>0&&!indexFull){indexHide?.cancel();indexStatus=true;indexDone=false}}
+                    withContext(Dispatchers.Main){if(generation!=accessGeneration)throw CancellationException("Access changed");indexed=count;if(changed>0){meaningfulPending=true;indexChecked=false};if(changed>0&&!indexFull){indexHide?.cancel();indexStatus=true;indexDone=false}}
                 }
                 if(generation!=accessGeneration||currentSource!=source)return@launch
+                verifyStamp()
                 val potentiallyMissing=ArrayList<AssetRow>()
                 for(id in previous.keys-seen){
                     ensureActive()
@@ -179,9 +197,10 @@ class AppController(application: Application,private val savedState:SavedStateHa
                     val old=previous.getValue(id)
                     if(permissionSnapshot.canVerifyMissing(Kind.entries.firstOrNull{it.name==old.kind})&&library.volumeAvailable(old.id.substringBefore(':'))){
                         val observed=library.observeAsset(old)
+                        verifyStamp()
                         if(generation!=accessGeneration)return@launch
                         if(!observed.exists){potentiallyMissing.add(old);continue}
-                        if(state.reconcileMissing(id,observed.exists,observed.trashed,observed.path,observed.hidden,true)){changed++;indexHide?.cancel();indexStatus=true;indexDone=false}
+                        if(state.reconcileMissing(id,observed.exists,observed.trashed,observed.path,observed.hidden,true)){changed++;meaningfulPending=true;indexHide?.cancel();indexStatus=true;indexDone=false}
                     }else state.reconcileMissing(id,false,false,null,false,false)
                 }
                 // Screenshot editors can replace a row between the collection snapshot and a direct lookup.
@@ -192,16 +211,21 @@ class AppController(application: Application,private val savedState:SavedStateHa
                         ensureActive();if(generation!=accessGeneration)return@launch
                         if(!library.volumeAvailable(old.id.substringBefore(':'))){state.reconcileMissing(old.id,false,false,null,false,false);continue}
                         val observed=library.observeAsset(old)
+                        verifyStamp()
                         if(generation!=accessGeneration)return@launch
                         if(observed.exists&&!observed.hidden&&!observed.trashed)refreshGate.defer()
-                        if(state.reconcileMissing(old.id,observed.exists,observed.trashed,observed.path,observed.hidden,true)){changed++;indexHide?.cancel();indexStatus=true;indexDone=false}
+                        if(state.reconcileMissing(old.id,observed.exists,observed.trashed,observed.path,observed.hidden,true)){changed++;meaningfulPending=true;indexHide?.cancel();indexStatus=true;indexDone=false}
                     }
                 }
-                scanComplete=generation==accessGeneration&&hasAccess
+                verifyStamp()
+                lastStamp=stamp
+                scanComplete=generation==accessGeneration&&hasAccess&&!refreshGate.pending
                 indexChecked=scanComplete&&mediaAccessState==MediaAccessState.FULL
-                if(indexChecked&&(first||changed>0)){discovered=indexed;indexDone=true;indexStatus=true;indexHide?.cancel();indexHide=viewModelScope.launch{delay(if(first)30_000L else 10_000L);indexStatus=false}}
+                if(indexChecked&&(first||meaningfulPending)){discovered=indexed;indexDone=true;indexStatus=true;indexHide?.cancel();indexHide=viewModelScope.launch{delay(IndexTiming.holdMillis(first));indexStatus=false};meaningfulPending=false;fullPending=false}
                 else if(!indexChecked){indexHide?.cancel();indexStatus=false;indexDone=false}
-            } catch(_:SecurityException){problem=R.string.error_access;invalidateIndex();indexFailed=true}
+                else{fullPending=false}
+            } catch(_:ProviderChanged){indexChecked=false;indexDone=false;indexStatus=meaningfulPending||fullPending;indexHide?.cancel();refreshGate.defer();delay(350)}
+              catch(_:SecurityException){problem=R.string.error_access;invalidateIndex();indexFailed=true}
               catch(e:CancellationException){throw e}
               catch(_:Exception){problem=R.string.error_scan;invalidateIndex();indexFailed=true}
             finally{

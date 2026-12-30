@@ -52,9 +52,10 @@ class ThresholdWorker(context:Context,parameters:WorkerParameters):CoroutineWork
         if(!mediaAccess)return Result.success()
         val db=LibraryDatabase.get(applicationContext).library()
         var unsorted=0
+        fun current():Boolean{val latest=PreferenceStore(applicationContext).read();return latest.notificationEnabled&&latest.eligibility==p.eligibility&&latest.source==p.source&&latest.sourceVolume==p.sourceVolume&&latest.recursive==p.recursive}
         try{
-            MediaStoreLibrary(applicationContext).enumerate(Source(p.source,p.recursive,p.sourceVolume)){batch,_->
-                if(!PreferenceStore(applicationContext).read().notificationEnabled)throw kotlinx.coroutines.CancellationException("Reminder disabled")
+            MediaStoreLibrary(applicationContext).enumerate(Source(p.source,p.recursive,p.sourceVolume),validate={if(!current())throw kotlinx.coroutines.CancellationException("Reminder scope changed")}){batch,_->
+                if(!current())throw kotlinx.coroutines.CancellationException("Reminder scope changed")
                 val known=db.assets(batch.map{it.id}).associateBy{it.id}
                 for(row in batch){
                     val old=known[row.id]

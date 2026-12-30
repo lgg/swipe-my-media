@@ -43,6 +43,8 @@ struct AnalysisView:View {
                         }
                         let validIDs=Set(groups.flatMap{$0.1}.filter{$0.decision != Decision.pending.rawValue}.map(\.id))
                         let extras=groups.flatMap{entry in entry.1.filter{$0.id != entry.0.suggested.id}}
+                        if groups.isEmpty{Text(L("no_groups")).onAppear{selected.removeAll()}}
+                        else{
                         VStack(spacing:8){
                             HStack{
                                 Metric(number:groups.count.formatted(),label:L("duplicate_groups"))
@@ -60,7 +62,7 @@ struct AnalysisView:View {
                                     Text(String(format:L("identical_files"),rows.count)).font(.caption)
                                     Text(String(format:L("group_total"),queueSize(rows))).font(.caption2).padding(5).background(.primary.opacity(0.06),in:Capsule())
                                 }
-                                LazyVGrid(columns:[GridItem(.adaptive(minimum:166),spacing:8)],spacing:8){
+                                LazyVGrid(columns:[GridItem(.adaptive(minimum:245),spacing:8)],spacing:8){
                                     ForEach(rows){row in
                                         ReviewCard(row:row,model:model,selected:selected.contains(row.id),toggle:{if row.decision != Decision.pending.rawValue{if !selected.insert(row.id).inserted{selected.remove(row.id)}}},preview:{preview=row},recommended:row.id==group.suggested.id,selectable:row.decision != Decision.pending.rawValue)
                                     }
@@ -70,7 +72,7 @@ struct AnalysisView:View {
                         .onChange(of:validIDs){ids in selected.formIntersection(ids)}
                         SelectionFooter(rows:groups.flatMap{$0.1}.filter{selected.contains($0.id)&&$0.decision != Decision.pending.rawValue}){selected.removeAll()}
                         Button{confirm=true}label:{Text(L("add_deletion_queue")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent).disabled(selected.intersection(validIDs).isEmpty)
-
+                        }
                     }
                 }else if seriesIndex>=series.count {Text(L("no_groups"))}
                 else if let duel {

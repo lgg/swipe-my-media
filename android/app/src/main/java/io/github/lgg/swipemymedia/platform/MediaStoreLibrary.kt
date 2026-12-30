@@ -28,8 +28,16 @@ class MediaStoreLibrary(private val context: Context) {
     private val resolver: ContentResolver get() = context.contentResolver
     private fun isVideo(type: Int) = type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
 
+    data class MediaStamp(val version:String,val generation:Long)
+    suspend fun snapshotStamp():Map<String,MediaStamp> = withContext(Dispatchers.IO){
+        MediaStore.getExternalVolumeNames(context).associateWith{volume->
+            MediaStamp(requireNotNull(MediaStore.getVersion(context,volume)){"Media volume unavailable"},MediaStore.getGeneration(context,volume))
+        }.also{require(it.isNotEmpty()){"Media volumes unavailable"}}
+    }
     fun volumeAvailable(volume:String)=volume in MediaStore.getExternalVolumeNames(context)
-    suspend fun enumerate(source: Source,known:Map<String,AssetRow> = emptyMap(),onDiscovered:suspend (Int)->Unit={}, onBatch: suspend (List<AssetRow>, Int) -> Unit): Int = withContext(Dispatchers.IO) {
+    suspend fun enumerate(source: Source,known:Map<String,AssetRow> = emptyMap(),onDiscovered:suspend (Int)->Unit={}, validate:suspend ()->Unit={}, onBatch: suspend (List<AssetRow>, Int) -> Unit): Int = withContext(Dispatchers.IO) {
+        validate()
+        val seen=HashSet<String>()
         var processed=0
         val projection = arrayOf(MC._ID, MC.RELATIVE_PATH, MC.DISPLAY_NAME, MC.MIME_TYPE, MC.DATE_TAKEN, MC.DATE_ADDED,
             MC.SIZE, MC.GENERATION_MODIFIED, MC.IS_FAVORITE, MediaStore.Files.FileColumns.MEDIA_TYPE, MC.DATE_MODIFIED)
@@ -38,6 +46,7 @@ class MediaStoreLibrary(private val context: Context) {
         var discovered=0
         val now=System.currentTimeMillis()
         for (volume in volumes) {
+            validate()
             val uri = MediaStore.Files.getContentUri(volume)
             // Escape the LIKE wildcard metacharacters, including a literal backslash.
             val escaped = source.relativePath.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")
@@ -67,6 +76,7 @@ class MediaStoreLibrary(private val context: Context) {
                     }
                     val itemUri=ContentUris.withAppendedId(if(video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume),id)
                     val identity="$volume:$id:${number(5) ?: 0}"
+                    if(!seen.add(identity))continue
                     val mime=it.getString(3) ?: ""
                     val revision=number(7)
                     val prior=known[identity]
@@ -77,9 +87,9 @@ class MediaStoreLibrary(private val context: Context) {
                         kind.name,date.millis,number(5)?.takeIf{ n->n>0 },number(6)?.takeIf{ n->n>=0 },
                         revision,nativeFavorite=(number(8)==1L),dateSource=date.source.name))
                     processed++
-                    if(batch.size==256) { onBatch(batch.toList(),processed); batch.clear() }
+                    if(batch.size==256) { validate();onBatch(batch.toList(),processed); batch.clear() }
                 }
-                if(batch.isNotEmpty()) onBatch(batch,processed)
+                if(batch.isNotEmpty()){validate();onBatch(batch,processed)}
             }
         }
         processed
@@ -97,9 +107,10 @@ class MediaStoreLibrary(private val context: Context) {
         val video=row.kind==Kind.VIDEO.name||row.kind==Kind.SCREEN_RECORDING.name
         fun usable(bitmap:android.graphics.Bitmap?):Boolean{
             if(bitmap==null||bitmap.width==0||bitmap.height==0)return false
-            if(!video||bitmap.config==android.graphics.Bitmap.Config.HARDWARE)return true
+            if(!video)return true
+            val readable=if(bitmap.config==android.graphics.Bitmap.Config.HARDWARE)bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888,false)?:return false else bitmap
             return (1..4).any{x->(1..4).any{y->
-                val pixel=bitmap.getPixel(bitmap.width*x/5,bitmap.height*y/5)
+                val pixel=readable.getPixel(readable.width*x/5,readable.height*y/5)
                 android.graphics.Color.red(pixel)+android.graphics.Color.green(pixel)+android.graphics.Color.blue(pixel)>36
             }}
         }

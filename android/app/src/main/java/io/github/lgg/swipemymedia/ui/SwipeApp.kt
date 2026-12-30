@@ -464,7 +464,7 @@ fun bytesText(value:Long?):String?=value?.let{
     val video=row.kind==Kind.VIDEO.name||row.kind==Kind.SCREEN_RECORDING.name
     if(video){
         var retry by remember(row.id){mutableIntStateOf(0)}
-        val player=remember(row.id,retry){ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(Uri.parse(row.uri)));prepare();playWhenReady=p.autoplay}}
+        val player=remember(row.id,row.revised,retry){ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(Uri.parse(row.uri)));prepare();playWhenReady=p.autoplay}}
         var showControls by remember(row.id){mutableStateOf(p.alwaysScrubber)}
         var playing by remember(player){mutableStateOf(player.isPlaying)}
         var failed by remember(player){mutableStateOf(false)}
@@ -501,7 +501,7 @@ fun bytesText(value:Long?):String?=value?.let{
         }
     }else{
         var imageRetry by remember(row.id){mutableIntStateOf(0)}
-        var imageLoading by remember(row.id,imageRetry){mutableStateOf(true)}
+        var imageLoading by remember(row.id,row.revised,imageRetry){mutableStateOf(true)}
         val drawable by produceState<android.graphics.drawable.Drawable?>(null,row.uri,imageRetry){
             value=withContext(Dispatchers.IO){try{
                 val source=android.graphics.ImageDecoder.createSource(context.contentResolver,Uri.parse(row.uri))

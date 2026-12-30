@@ -39,13 +39,16 @@ enum ReminderSchedule{
                 guard PhotoLibrary.authorization == .authorized else{task.setTaskCompleted(success:true);return}
                 let auth=await UNUserNotificationCenter.current().notificationSettings()
                 guard auth.authorizationStatus == .authorized || auth.authorizationStatus == .provisional else{task.setTaskCompleted(success:true);return}
+                let current=try PreferenceStore().read()
+                guard current.notificationEnabled,current.eligibility==p.eligibility else{task.setTaskCompleted(success:true);return}
                 let db=try LibraryDatabase.persistent()
                 let known=Dictionary(uniqueKeysWithValues:try db.assets().map{($0.id,$0)})
                 var unsorted=0
                 let library=PhotoLibrary()
                 try library.enumerate(library.visibleAssets()){rows,_,_ in
                     try Task.checkCancellation()
-                    guard try PreferenceStore().read().notificationEnabled else{throw CancellationError()}
+                    let latest=try PreferenceStore().read()
+                    guard latest.notificationEnabled,latest.eligibility==p.eligibility else{throw CancellationError()}
                     for row in rows{
                         let old=known[row.id]
                         if p.eligibility.permits(row.media(sync:p.systemFavorites)) && (old==nil || old?.confirmedTrash==true || old?.decision==Decision.unsorted.rawValue){unsorted+=1}
