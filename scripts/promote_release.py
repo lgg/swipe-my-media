@@ -11,6 +11,7 @@ from generate_release_metadata import BASE, digest, generate, normalize
 from verification_provenance import collect_verified, required_jobs, native_artifact
 from component_inputs import COMPONENTS, fingerprints_at, affected
 from release_plan import resolve, version_at
+from release_tags import publication_tags, release_groups
 from release_scope import recovery_source, read_json_at, changed_paths, require_scope
 from site_publication import preserve_website, write_manifest
 
@@ -37,11 +38,76 @@ def verify_existing_assets(prior,expected,artifacts,target,download):
     present={a["name"] for a in prior["assets"]}
     if prior["prerelease"] or not present<=expected or not prior["draft"] and present!=expected:
         raise ValueError("Published scope differs; refusing replacement")
-    target.mkdir()
+    target.mkdir(parents=True)
     for name in sorted(present):
         download(name,target)
         if digest(target/name)!=digest(artifacts/name):raise ValueError("Published asset differs; refusing replacement")
     return present
+
+def validate_component_update(old,new):
+    before=tuple(map(int,old["version"].split(".")))
+    after=tuple(map(int,new["version"].split(".")))
+    if after<before:
+        raise ValueError("Refusing downgrade of published component")
+    if after==before:
+        # Retry the exact immutable release, never publish the same version under a new alias.
+        if (any(old.get(k)!=new.get(k) for k in ("tag","downloadURL","sha256","bytes"))
+            or (old.get("buildVersion") is not None and str(old["buildVersion"])!=str(new.get("buildVersion")))):
+            raise ValueError("Published version differs; refusing replacement")
+    elif old.get("buildVersion") is not None and (new.get("buildVersion") is None or int(new["buildVersion"])<=int(old["buildVersion"])):
+        raise ValueError("Published build must advance")
+
+
+def promote_releases(tags,artifacts,source,tree):
+    """Preflight every tag, then complete every draft before publishing any.
+
+    GitHub does not offer cross-release atomic edits. A partial failure is safe
+    to retry: existing public releases must be identical and are never replaced.
+    Only the APK-bearing release is marked latest, even when iOS publishes later.
+    """
+    groups=release_groups(tags)
+    releases=[];page=1
+    while True:
+        batch=api(f"releases?per_page=100&page={page}");releases+=batch
+        if len(batch)<100:break
+        page+=1
+    pending=[]
+    for tag,platforms in groups.items():
+        tag_ref="refs/tags/"+tag
+        remote=git("ls-remote","--tags","origin",tag_ref)
+        if remote:
+            git("fetch","origin",tag_ref)
+            if git("rev-parse","FETCH_HEAD^{tree}")!=tree:raise ValueError("Tag points at a different source tree")
+        expected={NAMES[p] for p in platforms}|{"SHA256SUMS.txt"}
+        # The checksum file is release-specific; never upload the combined native hash list.
+        stage=artifacts/"release-assets"/tag
+        stage.mkdir(parents=True)
+        for platform in platforms:
+            shutil.copyfile(artifacts/NAMES[platform],stage/NAMES[platform])
+        shutil.copyfile(artifacts/"checksums"/tag/"SHA256SUMS.txt",stage/"SHA256SUMS.txt")
+        prior=next((r for r in releases if r["tag_name"]==tag),None)
+        if prior:
+            present=verify_existing_assets(prior,expected,stage,artifacts/"existing"/tag,
+                lambda name,target:gh("release","download",tag,"--dir",str(target),"--pattern",name))
+            if not prior["draft"]:
+                if not remote:raise ValueError("Published release has no tag")
+                continue
+            if prior["target_commitish"]!=source and not remote:
+                raise ValueError("Draft targets a different commit")
+        else:
+            present=set()
+        pending.append((tag,platforms,stage,expected,present,prior))
+    for tag,platforms,stage,expected,present,prior in pending:
+        if prior:
+            for name in sorted(expected-present):
+                gh("release","upload",tag,str(stage/name))
+        else:
+            gh("release","create",tag,"--draft","--target",source,"--title","Swipe My Media "+tag,
+                "--notes","Verified "+", ".join(platforms)+" release",*[str(stage/name) for name in sorted(expected)])
+    # Publish iOS first and Android last. The APK-bearing release stays GitHub latest.
+    for tag,platforms,*_ in sorted(pending,key=lambda item:"android" in item[1]):
+        gh("release","edit",tag,"--draft=false","--latest="+("true" if "android" in platforms else "false"))
+
 
 def main():
     run_id=os.environ["RUN_ID"]
@@ -61,7 +127,7 @@ def main():
     plan,provenance=collect_verified(run_id,sha,tree)
     intent=read_json_at(source,"release-intent.json")
     require_scope(intent,changed_paths(intent["base"],source))
-    if sorted(intent["publish"])!=plan["publish"] or intent.get("tag")!=plan["tag"] or intent["base"]!=plan["base"]:
+    if sorted(intent["publish"])!=plan["publish"] or publication_tags(intent)!=publication_tags(plan) or intent["base"]!=plan["base"]:
         raise ValueError("Publication intent differs")
     if not plan["publish"] or os.environ.get("PROMOTE_SCOPE")!=",".join(plan["publish"]):
         raise ValueError("Explicit promotion scope must match the verified intent")
@@ -99,16 +165,13 @@ def main():
     fetch("source.json",prior_source)
     fetch("release.json",prior_release)
     existing=normalize(json.loads(prior_release.read_text()))
-    tag=plan["tag"]
+    tags=publication_tags(plan)
     if native:
-        for platform in native:
-            new=tuple(map(int,tag[1:].split(".")))
-            old=tuple(map(int,existing[platform]["version"].split(".")))
-            if new<old: raise ValueError("Refusing downgrade of published component")
-        generate(tag,artifacts,Path("pages"),prior_source,prior_release,native)
+        generate(tags,artifacts,Path("pages"),prior_source,prior_release,native)
         metadata_path=Path("pages/release.json")
         metadata=json.loads(metadata_path.read_text())
         for platform in native:
+            validate_component_update(existing[platform],metadata[platform])
             metadata[platform]["provenance"]={**provenance[platform],"verified_sha":sha,"verified_tree":tree}
         metadata_path.write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
     else:
@@ -141,30 +204,7 @@ def main():
         if f'{row["sha256"]}  {NAMES[platform]}' not in (checks/"SHA256SUMS.txt").read_text().splitlines():
             raise ValueError("Previous platform checksum mismatch")
     if native:
-        tag_ref="refs/tags/"+tag
-        remote=git("ls-remote","--tags","origin",tag_ref)
-        if remote:
-            git("fetch","origin",tag_ref)
-            if git("rev-parse","FETCH_HEAD^{tree}")!=tree:raise ValueError("Tag points at a different source tree")
-        expected={NAMES[p] for p in native}|{"SHA256SUMS.txt"}
-        releases=[];page=1
-        while True:
-            batch=api(f"releases?per_page=100&page={page}");releases+=batch
-            if len(batch)<100:break
-            page+=1
-        prior=next((r for r in releases if r["tag_name"]==tag),None)
-        if prior:
-            present=verify_existing_assets(prior,expected,artifacts,Path("existing"),
-                lambda name,target:gh("release","download",tag,"--dir",str(target),"--pattern",name))
-            if prior["draft"]:
-                if prior["target_commitish"]!=source and not remote:
-                    raise ValueError("Draft targets a different commit")
-                for name in sorted(expected-present):
-                    gh("release","upload",tag,str(artifacts/name))
-                gh("release","edit",tag,"--draft=false","--latest="+("true" if "android" in native else "false"))
-        else:
-            gh("release","create",tag,"--draft","--target",source,"--title","Swipe My Media "+tag,"--notes","Verified "+", ".join(native)+" release",*[str(artifacts/name) for name in sorted(expected)])
-            gh("release","edit",tag,"--draft=false","--latest="+("true" if "android" in native else "false"))
+        promote_releases(tags,artifacts,source,tree)
     Path("publication-plan.json").write_text(json.dumps({**plan,"artifact_proofs":provenance}))
     with open(os.environ["GITHUB_OUTPUT"],"a") as out:
         out.write("verified_sha="+sha+"\n")

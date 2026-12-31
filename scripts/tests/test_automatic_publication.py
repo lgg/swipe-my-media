@@ -63,16 +63,19 @@ class GitRouteTests(unittest.TestCase):
         p=Path(path);p.parent.mkdir(parents=True,exist_ok=True);p.write_text(value,encoding="utf-8")
     def commit(self,message):
         self.git("add","-A");self.git("commit","-qm",message);return self.git("rev-parse","HEAD")
-    def intent(self,base,names,tag=None):
-        self.write("release-intent.json",json.dumps({"base":base,"publish":sorted(names),"tag":tag}))
+    def intent(self,base,names,tag=None,legacy=False):
+        record={"base":base,"publish":sorted(names)}
+        if legacy:record["tag"]=tag
+        else:record["tags"]={p:p+"-"+tag for p in names if p in ("android","ios")}
+        self.write("release-intent.json",json.dumps(record))
     def push(self,before,after):
         return router.route("push",{"before":before,"after":after},after)
-    def product_commit(self,names):
+    def product_commit(self,names,legacy=False):
         for name in names:
             self.write(COMPONENT_FILES[name],"new "+name)
             if name in ("android","ios"):
                 self.write(ANDROID_VERSION if name=="android" else IOS_VERSION,native_versions(name,"1.1.0",6))
-        self.intent(self.base,names,"v1.1.0" if set(names)&{"android","ios"} else None)
+        self.intent(self.base,names,"v1.1.0" if set(names)&{"android","ios"} else None,legacy=legacy)
         return self.commit("verified product release")
     def test_automatic_combined_and_site_only(self):
         for names in (["website"],["android"],["ios"],["android","ios"],["android","website"],["ios","website"],["android","ios","website"]):
@@ -84,6 +87,21 @@ class GitRouteTests(unittest.TestCase):
                 self.assertEqual(result["source_sha"],source)
                 self.assertEqual(find.call_args.args[0],source)
                 self.assertEqual(find.call_count,1)
+    def test_same_numeric_version_releases_sequentially_in_either_order(self):
+        for first,second in (("android","ios"),("ios","android")):
+            self.git("reset","--hard",self.base)
+            before=self.base
+            for name in (first,second):
+                self.write(COMPONENT_FILES[name],"new "+name)
+                self.write(ANDROID_VERSION if name=="android" else IOS_VERSION,native_versions(name,"1.2.0",6))
+                self.intent(before,[name],"v1.2.0")
+                head=self.commit(name+" 1.2.0")
+                with patch.object(router,"find_verified",return_value="19") as find:
+                    result=self.push(before,head)
+                    self.assertEqual(result["scope"],name)
+                    self.assertEqual(find.call_args.args[1]["tags"],{name:name+"-v1.2.0"})
+                before=head
+
     def test_docs_only_with_stale_intent_does_not_even_look_for_ci(self):
         source=self.product_commit(["android"])
         self.write("docs/notes.md","doc-only change")
@@ -93,7 +111,7 @@ class GitRouteTests(unittest.TestCase):
             find.assert_not_called()
     def test_site_only_needs_no_application_versions_or_tag(self):
         source=self.product_commit(["website"])
-        self.assertIsNone(router.actual_intent(source,{"website"},self.base)["tag"])
+        self.assertEqual(router.actual_intent(source,{"website"},self.base)["tags"],{})
     def test_unadvanced_version_or_stale_base_refused(self):
         self.write(COMPONENT_FILES["android"],"new")
         self.intent(self.base,["android"],"v1.1.0")
@@ -114,7 +132,7 @@ class GitRouteTests(unittest.TestCase):
         if with_product_change:self.write(COMPONENT_FILES["android"],"not verified product")
         return self.commit("restore automatic release")
     def test_recovery_keeps_original_tree_and_separately_proves_shared_repair(self):
-        source=self.product_commit(["android","ios","website"])
+        source=self.product_commit(["android","ios","website"],legacy=True)
         head=self.repair(source)
         before,after=scope.fingerprints_at(source),scope.fingerprints_at(head)
         self.assertEqual({k for k in before if before[k]!=after[k]},{"shared"})
@@ -152,7 +170,7 @@ class GitRouteTests(unittest.TestCase):
         tree=self.git("rev-parse",source+"^{tree}")
         def candidate(i,sha):
             return {"id":i,"head_sha":sha,"path":".github/workflows/ci.yml","head_repository":{"full_name":provenance.REPO},"head_branch":"verify/test","conclusion":"success"}
-        plan={"base":metadata["base"],"publish":["website"],"tag":None,"tree":tree}
+        plan={"base":metadata["base"],"publish":["website"],"tags":{},"tree":tree}
         with patch.object(router,"paged",return_value=[candidate(30,self.base),candidate(29,alternate)]),patch.object(router,"load_plan",return_value=({},plan,{})):
             self.assertEqual(router.find_verified(source,metadata),"29")
         with patch.object(router,"paged",return_value=[candidate(30,self.base)]):

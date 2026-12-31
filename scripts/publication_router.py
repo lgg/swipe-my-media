@@ -10,12 +10,15 @@ import subprocess
 from pathlib import Path
 from release_scope import RECOVERY_FILE, SHA, changed_paths, publication_scope, require_scope, read_json_at, recovery_source
 from release_plan import resolve, version_at
+from release_tags import publication_tags
 from verification_provenance import api, paged, trusted_run, load_plan, collect_verified, git
 
 def actual_intent(source,expected,base=None):
     intent=read_json_at(source,"release-intent.json")
-    if base is not None and intent["base"]!=base:
-        raise ValueError("Release intent base differs from prior master revision")
+    if base is not None:
+        if intent["base"]!=base:
+            raise ValueError("Release intent base differs from prior master revision")
+        publication_tags(intent,allow_legacy=False)
     require_scope(intent,changed_paths(intent["base"],source))
     if sorted(intent["publish"])!=sorted(expected):
         raise ValueError("Release intent differs from required publication")
@@ -39,7 +42,7 @@ def find_verified(source,intent,run_id=None):
         except (ValueError,KeyError,TypeError) as error:
             print(f"Reject candidate {run['id']}: {error}")
             continue
-        if (plan["base"],plan["publish"],plan["tag"],plan["tree"])!=(intent["base"],sorted(intent["publish"]),intent.get("tag"),tree):
+        if (plan["base"],plan["publish"],publication_tags(plan),plan["tree"])!=(intent["base"],sorted(intent["publish"]),publication_tags(intent),tree):
             continue
         return str(run["id"])
     raise ValueError("No successful exact-tree verification matching the release intent; refusing publication")

@@ -54,6 +54,19 @@ async function fixture(tag,userAgent="iPhone",hash=""){
     const fromReadme=await fixture({android:{tag:"v1.1.1"},ios:{tag:"v1.1.2"}},"Desktop","#ios");
     assert.equal(fromReadme.elements.get("ios").hidden,false);
     assert.match(fromReadme.elements.get("ipa").href,/v1\.1\.2\/SwipeMyMedia-ios\.ipa$/);
+    const androidNew=await fixture({android:{tag:"android-v1.2.0",version:"1.2.0"},ios:{tag:"v1.1.0",version:"1.1.0"}});
+    assert.match(androidNew.elements.get("apk").href,/android-v1\.2\.0\/SwipeMyMedia-android\.apk$/);
+    assert.match(androidNew.elements.get("ipa").href,/v1\.1\.0\/SwipeMyMedia-ios\.ipa$/);
+    assert.equal(androidNew.elements.get("version").textContent,"Android v1.2.0 · iOS v1.1.0");
+    const bothNew=await fixture({android:{tag:"android-v1.2.0",version:"1.2.0"},ios:{tag:"ios-v1.2.0",version:"1.2.0"}});
+    assert.equal(bothNew.elements.get("version").textContent,"v1.2.0");
+    assert.match(bothNew.elements.get("ioschecksums").href,/ios-v1\.2\.0\/SHA256SUMS\.txt$/);
+    assert.match(new URL(bothNew.elements.get("livecontainer").href).searchParams.get("url"),/ios-v1\.2\.0\/SwipeMyMedia-ios\.ipa$/);
+    for(const invalid of [{android:{tag:"ios-v1.2.0"},ios:{tag:"ios-v1.2.0"}},{android:{tag:"android-v1.2.0",version:"1.2.1"},ios:{tag:"ios-v1.2.0"}}]){
+        const result=await fixture(invalid);
+        assert.equal(result.elements.get("apk").hidden,true);
+        assert.equal(result.elements.get("ipa").hidden,true);
+    }
     const incomplete=await fixture({tag:"v1.1.1",android:{tag:"v1.1.2"}});
     assert.equal(incomplete.elements.get("ipa").hidden,true);
     assert.equal(incomplete.elements.get("apk").hidden,true);

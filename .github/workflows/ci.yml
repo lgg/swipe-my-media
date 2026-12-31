@@ -101,7 +101,7 @@ jobs:
             $releases = gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $allReleases = @(foreach ($page in $releases) { foreach ($release in $page) { $release } })
-            $previous = @($allReleases | Where-Object { !$_.draft -and !$_.prerelease -and $_.tag_name -match '^v\d+\.\d+\.\d+$' -and $_.assets.name -contains 'SwipeMyMedia-android.apk' } | Sort-Object published_at -Descending)
+            $previous = @($allReleases | Where-Object { !$_.draft -and !$_.prerelease -and $_.tag_name -match '^(android-)?v\d+\.\d+\.\d+$' -and $_.assets.name -contains 'SwipeMyMedia-android.apk' } | Sort-Object published_at -Descending)
             if ($previous.Count -gt 0) {
               $priorDir=Join-Path $env:RUNNER_TEMP 'previous-release'
               New-Item -ItemType Directory -Force $priorDir | Out-Null
