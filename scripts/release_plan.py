@@ -8,9 +8,9 @@ from urllib.parse import quote
 from verification_provenance import paged, trusted_run, load_plan, expansion, attempts_for, latest_jobs, select_reuse
 from component_inputs import JOBS, fingerprints_at, affected, path_jobs
 from release_scope import changed_paths, require_scope
+from release_tags import publication_tags, tag_version
 
 COMPONENTS = {"android", "ios", "website"}
-VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
@@ -32,15 +32,13 @@ def resolve(intent, paths, before, after):
     publish = set(requested)
     if len(requested) != len(publish) or not publish <= COMPONENTS:
         raise ValueError("Invalid publication component scope")
-    tag = intent.get("tag")
-    native = publish & {"android", "ios"}
-    if bool(native) != bool(tag) or tag and not VERSION.fullmatch(tag):
-        raise ValueError("A stable tag is required only for a native publication")
+    tags = publication_tags(intent)
+    native = set(tags)
     for platform in ("android", "ios"):
         old_v, old_b = before[platform]
         new_v, new_b = after[platform]
         if platform in native:
-            if "v"+new_v != tag or tuple(map(int,new_v.split("."))) <= tuple(map(int,old_v.split("."))) or new_b <= old_b:
+            if new_v != tag_version(tags[platform], platform) or tuple(map(int,new_v.split("."))) <= tuple(map(int,old_v.split("."))) or new_b <= old_b:
                 raise ValueError(f"{platform}: release version/build must advance and match tag")
         elif (old_v,old_b)!=(new_v,new_b):
             raise ValueError(f"{platform}: unselected platform version/build must be unchanged")
@@ -56,13 +54,14 @@ def plan():
         raise ValueError("Intent base differs from actual master merge base")
     before = {p: version_at(base,p) for p in ("android","ios")}
     after = {p: version_at(sha,p) for p in ("android","ios")}
+    tags=publication_tags(intent,allow_legacy=False)
     publish,_=resolve(intent,[],before,after)
     require_scope(intent,changed_paths(base,sha))
     current=fingerprints_at(sha)
     changed=affected(fingerprints_at(base),current)
     checks=sorted(set(publish)|(changed&COMPONENTS))
     return dict(schema=2,publish=publish,checks=checks,shared_required=bool(checks or "shared" in changed),
-                fingerprints=current,tag=intent.get("tag"),base=base,sha=sha,tree=git("rev-parse","HEAD^{tree}"),
+                fingerprints=current,tags=tags,base=base,sha=sha,tree=git("rev-parse","HEAD^{tree}"),
                 versions={p:list(v) for p,v in after.items()},run_id=os.environ.get("GITHUB_RUN_ID"),run_attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT","1")))
 
 def schedule(result):

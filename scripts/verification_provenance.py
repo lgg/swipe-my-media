@@ -7,6 +7,7 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 from component_inputs import COMPONENTS,JOBS,fingerprints_at
+from release_tags import publication_tags
 
 REPO=os.environ.get("GITHUB_REPOSITORY","")
 def api(path):
@@ -50,7 +51,7 @@ def required_jobs(plan,sha,attempts):
     return latest
 
 def invariant(plan):
-    return {k:plan[k] for k in ("sha","tree","base","publish","tag","versions")}
+    return {**{k:plan[k] for k in ("sha","tree","base","publish","versions")}, "tags":publication_tags(plan)}
 
 def expansion(current,previous,extra):
     if invariant(current)!=invariant(previous):raise ValueError("Cannot expand different tree/intent")
@@ -80,7 +81,7 @@ def load_plan(run_id):
     if (str(plan["run_id"]),plan["sha"],plan["tree"],plan["run_attempt"])!=(str(run_id),sha,git("rev-parse",sha+"^{tree}"),jobs["plan"][0]):
         raise ValueError("Invalid plan provenance")
     intent=json.loads(git("show",f"{sha}:release-intent.json"))
-    if (plan["base"],plan["publish"],plan["tag"])!=(intent["base"],sorted(intent["publish"]),intent.get("tag")):
+    if (plan["base"],plan["publish"],publication_tags(plan))!=(intent["base"],sorted(intent["publish"]),publication_tags(intent)):
         raise ValueError("Prior plan differs from source release intent")
     if not set(plan["checks"])<=COMPONENTS or not set(plan.get("execute",["shared",*plan["checks"]]))<=JOBS:
         raise ValueError("Invalid verification scope")

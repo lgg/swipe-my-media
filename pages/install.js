@@ -19,12 +19,18 @@ for(const button of document.querySelectorAll("[data-copy]")){
     });
 }
 function link(id,url){const a=byId(id);a.href=url;a.hidden=false;}
+function releaseVersion(tag,platform){
+    const match=typeof tag==="string"&&/^(?:(android|ios)-)?v(\d+\.\d+\.\d+)$/.exec(tag);
+    if(!match||(match[1]&&match[1]!==platform))throw Error("invalid release");
+    return match[2];
+}
 function releaseLinks(data,source){
     const split=typeof data==="object"&&data!==null&&("android" in data||"ios" in data);
     const androidTag=typeof data==="string"?data:split?data.android?.tag:data.tag;
     const iosTag=typeof data==="string"?data:split?data.ios?.tag:data.tag;
     const tag=androidTag;
-    if(![androidTag,iosTag].every(t=>/^v\d+\.\d+\.\d+$/.test(t)))throw Error("invalid release");
+    const androidVersion=releaseVersion(androidTag,"android"), iosVersion=releaseVersion(iosTag,"ios");
+    if(split&&((data.android.version!==undefined&&data.android.version!==androidVersion)||(data.ios.version!==undefined&&data.ios.version!==iosVersion)))throw Error("invalid release version");
     if(source!=="https://lgg.github.io/swipe-my-media/source.json")throw Error("invalid source");
     const base="https://github.com/lgg/swipe-my-media/releases/download/"+tag+"/";
     const iosBase="https://github.com/lgg/swipe-my-media/releases/download/"+iosTag+"/";
@@ -42,7 +48,7 @@ function releaseLinks(data,source){
 fetch("release.json",{cache:"no-cache"}).then(response=>{if(!response.ok)throw Error("release unavailable");return response.json();}).then(data=>{
     const links=releaseLinks(data,byId("source").value);
     for(const [id,url] of Object.entries(links))link(id,url);
-    const a=data.android?.tag??data.tag, i=data.ios?.tag??data.tag;
-    byId("version").textContent=a===i?a:"Android "+a+" · iOS "+i;
+    const a=releaseVersion(data.android?.tag??data.tag,"android"), i=releaseVersion(data.ios?.tag??data.tag,"ios");
+    byId("version").textContent=a===i?"v"+a:"Android v"+a+" · iOS v"+i;
     byId("more-installers").hidden=false;
 }).catch(()=>{byId("version").textContent="No verified release available";});
