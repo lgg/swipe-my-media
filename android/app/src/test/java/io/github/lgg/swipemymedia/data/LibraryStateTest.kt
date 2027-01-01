@@ -225,7 +225,7 @@ class LibraryStateTest {
         val a=row();val b=a.copy(id="other",uri="content://media/external/images/media/2")
         state.reconcile(listOf(a,b))
         state.commit(a.id,Action.KEEP);state.commit(a.id,Action.TRASH);state.commit(b.id,Action.TRASH)
-        state.returnQueued(setOf(a.id,"stale"))
+        assertEquals(setOf(a.id),state.returnQueued(setOf(a.id,"stale")))
         assertEquals(Decision.UNSORTED.name,state.dao.asset(a.id)?.decision)
         assertNull(state.dao.asset(a.id)?.trashPrior)
         assertEquals(setOf(b.id),state.dao.allPending().map{it.id}.toSet())
@@ -274,7 +274,7 @@ class LibraryStateTest {
         state.reconcile(rows)
         rows.forEach{state.commit(it.id,if(it==rows[3])Action.TRASH else Action.KEEP,"catalog")}
         val selected=rows.take(4).mapTo(HashSet()){it.id}
-        state.resetSorting(selected,onlySorted=true)
+        assertEquals(selected,state.resetSorting(selected+"stale",onlySorted=true))
         rows.forEachIndexed{index,item->
             val actual=requireNotNull(state.dao.asset(item.id))
             assertTrue(actual.present)

@@ -18,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.AnnotatedString
@@ -32,9 +33,7 @@ import io.github.lgg.swipemymedia.R
 import io.github.lgg.swipemymedia.core.*
 import io.github.lgg.swipemymedia.data.AssetRow
 import io.github.lgg.swipemymedia.platform.MediaStoreLibrary
-import java.time.Instant
 import java.time.YearMonth
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,12 +73,12 @@ private fun months(rows:List<AssetRow>):List<MonthGroup> =
     else->YearMonth.parse(key).format(DateTimeFormatter.ofPattern("LLLL yyyy"))
 }
 
-@Composable private fun ReviewControls(mode:ReviewMode,change:(ReviewMode)->Unit,grouped:Boolean,
-    groups:List<MonthGroup>,period:String?,onPeriod:(String?)->Unit,canSelect:Boolean,selectAll:()->Unit){
+@Composable internal fun ReviewControls(mode:ReviewMode,change:(ReviewMode)->Unit,grouped:Boolean,
+    periodKeys:List<String>,period:String?,onPeriod:(String?)->Unit,canSelect:Boolean,selectAll:()->Unit){
     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp,Alignment.CenterHorizontally),
         verticalArrangement=Arrangement.Center,maxItemsInEachRow=3){
         ReviewModeSelector(mode,change)
-        if(grouped)Choice("",listOf<String?>(null)+groups.map{it.key},period,{monthLabel(it)},choose=onPeriod)
+        if(grouped)Choice("",listOf<String?>(null)+periodKeys,period,{monthLabel(it)},choose=onPeriod)
         TextButton(selectAll,enabled=canSelect){Text(stringResource(R.string.select_all))}
     }
 }
@@ -131,8 +130,9 @@ private fun months(rows:List<AssetRow>):List<MonthGroup> =
             color=if(enabled)LocalContentColor.current else LocalContentColor.current.copy(alpha=.38f))
     }
 }
-@Composable fun ReviewCheckbox(checked:Boolean,enabled:Boolean,onChange:(Boolean)->Unit){
-    Box(Modifier.size(48.dp).toggleable(checked,enabled=enabled,role=Role.Checkbox,onValueChange=onChange),
+@Composable fun ReviewCheckbox(checked:Boolean,enabled:Boolean,filename:String,onChange:(Boolean)->Unit){
+    val label=stringResource(R.string.select_file,filename.ifBlank{stringResource(R.string.unknown_filename)})
+    Box(Modifier.size(48.dp).toggleable(checked,enabled=enabled,role=Role.Checkbox,onValueChange=onChange).semantics{contentDescription=label},
         contentAlignment=Alignment.BottomCenter){
         Checkbox(checked,null,Modifier.padding(bottom=6.dp).size(24.dp),enabled=enabled)
     }
@@ -145,17 +145,24 @@ private fun months(rows:List<AssetRow>):List<MonthGroup> =
         val controls:@Composable ()->Unit={
             Row(verticalAlignment=Alignment.CenterVertically){
                 SmallIcon(Mark.UNDO,actionLabel,!c.busy&&selectable,action)
-                Checkbox(selected,onToggle,enabled=!c.busy&&selectable)
+                val selectionLabel=stringResource(R.string.select_file,row.name.ifBlank{stringResource(R.string.unknown_filename)})
+                Checkbox(selected,onToggle,modifier=Modifier.semantics{contentDescription=selectionLabel},enabled=!c.busy&&selectable)
             }
         }
+        val metadata=reviewMetadata(row,c.prefs)
         val text:@Composable ()->Unit={
             ReviewFilename(row,Modifier.fillMaxWidth(),compact=true)
-            Text(reviewMetadata(row,c.prefs),style=MaterialTheme.typography.labelSmall,modifier=Modifier.fillMaxWidth())
+            Text(metadata,style=MaterialTheme.typography.labelSmall,modifier=Modifier.fillMaxWidth())
             if(!row.present||row.confirmedTrash)Text(stringResource(R.string.limited),style=MaterialTheme.typography.labelSmall)
         }
         if(mode==ReviewMode.LIST){
             BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp)){
-                val separateActions=maxWidth-152.dp<96.dp*LocalDensity.current.fontScale
+                val density=LocalDensity.current
+                val measurer=rememberTextMeasurer()
+                val metadataWidth=with(density){measurer.measure(AnnotatedString(metadata),MaterialTheme.typography.labelSmall,softWrap=false,maxLines=1).size.width.toDp()}
+                // Keep the intended two-line text block whenever it fits; move
+                // the independent targets to the next row before folding metadata.
+                val separateActions=maxWidth-152.dp<maxOf(96.dp*density.fontScale,metadataWidth)
                 Column{
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
                         ReviewPreview(row,Modifier.size(48.dp),compact=true,preview=preview)
@@ -178,7 +185,7 @@ private fun months(rows:List<AssetRow>):List<MonthGroup> =
 @Composable private fun ReviewGrid(rows:List<AssetRow>,groups:List<MonthGroup>,grouped:Boolean,mode:ReviewMode,
     c:AppController,selected:Set<String>,validIDs:Set<String>,toggle:(String,Boolean)->Unit,preview:(AssetRow)->Unit,
     actionLabel:Int,action:(AssetRow)->Unit,modifier:Modifier=Modifier){
-    BoxWithConstraints(modifier.fillMaxWidth()){
+    Box(modifier.fillMaxWidth()){
         val density=LocalDensity.current
         val measurer=rememberTextMeasurer()
         val style=MaterialTheme.typography.labelSmall
@@ -270,7 +277,7 @@ private fun months(rows:List<AssetRow>):List<MonthGroup> =
                 AlignedMetricRow(listOf(0,1,2),{index->Text(when(index){0->photos.toString();1->(rows.size-photos).toString();else->queueSize(rows)},style=MaterialTheme.typography.titleMedium,textAlign=TextAlign.Center)},
                     {index->Text(stringResource(when(index){0->R.string.photos;1->R.string.videos;else->R.string.total_size}),style=MaterialTheme.typography.labelSmall.copy(lineHeight=13.sp),textAlign=TextAlign.Center)},compact=true)
             }
-            ReviewControls(mode,::chooseMode,grouped,groups,effectivePeriod,{period=it},!c.busy&&visibleIDs.any{it in validIDs}){selected=ReviewSelection.selectVisible(selected,visibleIDs,validIDs)}
+            ReviewControls(mode,::chooseMode,grouped,groups.map{it.key},effectivePeriod,{period=it},!c.busy&&visibleIDs.any{it in validIDs}){selected=ReviewSelection.selectVisible(selected,visibleIDs,validIDs)}
             ReviewGrid(rows,visible,grouped,mode,c,selected,validIDs,::toggle,{previewId=it.id},
                 if(sorted)R.string.reset_item else R.string.mark_unsorted,{row->
                     if(sorted||c.prefs.confirmIndividualReturns)confirm(setOf(row.id),one=true)
@@ -301,7 +308,7 @@ private fun months(rows:List<AssetRow>):List<MonthGroup> =
                 if(!individual&&!entireCatalog&&outside>0)Text(stringResource(R.string.hidden_selection,outside))
                 if(individual&&!sorted)Row(verticalAlignment=Alignment.CenterVertically){Checkbox(optOut,{optOut=it});Text(stringResource(R.string.dont_ask_individual))}
             }},
-            confirmButton={TextButton({if(sorted)c.resetSorting(ids,onlySorted=!entireCatalog)else c.returnQueued(ids,individual&&optOut);selected=selected-ids;confirmIDs=null},enabled=!c.busy){Text(stringResource(if(sorted)R.string.reset else R.string.mark_unsorted))}},
+            confirmButton={TextButton({if(sorted)c.resetSorting(ids,onlySorted=!entireCatalog)else c.returnQueued(ids,individual&&optOut);confirmIDs=null},enabled=!c.busy){Text(stringResource(if(sorted)R.string.reset else R.string.mark_unsorted))}},
             dismissButton={TextButton({confirmIDs=null}){Text(stringResource(R.string.cancel))}})
         else LaunchedEffect(snapshot){confirmIDs=null}
     }

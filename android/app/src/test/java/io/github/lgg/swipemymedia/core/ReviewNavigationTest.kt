@@ -92,4 +92,20 @@ class ReviewNavigationTest {
         assertTrue(result.last().complete)
         assertNotEquals(result.first().id,result.last().id)
     }
+
+    @Test fun suspendedViewerRestoresOnlyExactReturnedCatalogMembers(){
+        val original=ViewerQueueState(listOf("a","c"),listOf("c"),setOf("c"))
+        val restored=original.afterReset(listOf("a","b","c","d"),setOf("b","c","unrelated"))
+        assertEquals(listOf("a","c","b"),restored.queue)
+        assertTrue(restored.skipped.isEmpty())
+        assertTrue(restored.reviewed.isEmpty())
+        assertEquals(original,original.afterReset(listOf("a","b","c","d"),setOf("unrelated")))
+        assertEquals(restored,restored.afterReset(listOf("a","b","c","d"),setOf("b","c")))
+    }
+
+    @Test fun suspendedShufflePreservesRemainingDurationAndNoLimit(){
+        assertNull(ShuffleClock.remaining(null,1000L))
+        assertEquals(42000L,ShuffleClock.remaining(60000L,18000L))
+        assertEquals(0L,ShuffleClock.remaining(60000L,61000L))
+    }
 }

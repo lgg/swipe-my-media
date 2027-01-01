@@ -261,8 +261,6 @@ fun bytesText(value:Long?):String?=value?.let{
     }
 }
 @Composable fun Home(c:AppController,analysis:(Boolean)->Unit){
-    val overall=MediaRules.progress(c.media,c.pending.size,c.scanComplete,c.adequateAccess)
-    val ratio=if(overall.total==0)0f else overall.processed.toFloat()/overall.total
     val catalogs=c.catalogs.filter{!c.prefs.hideCompleted || !it.complete}
     var scopePrompt by remember{mutableStateOf<Scope?>(null)}
     LazyVerticalGrid(columns=if(c.prefs.grid)GridCells.Adaptive(150.dp)else GridCells.Fixed(1),
@@ -558,8 +556,8 @@ fun bytesText(value:Long?):String?=value?.let{
                 }
             }
             if(c.prefs.quickAlbums){
-                LaunchedEffect(row.id){c.loadAlbums()}
-                val recent=orderedAlbums(c.nativeAlbums,c.albumPrefs,c.prefs.albumOrder).filter{album->c.albumPrefs.any{it.id==album.id&&(it.pinned||it.used>0)}}.take(6)
+                LaunchedEffect(row.id,row.revised){c.loadAlbums()}
+                val recent=orderedAlbums(c.albumsFor(row),c.albumPrefs,c.prefs.albumOrder).filter{album->c.albumPrefs.any{it.id==album.id&&(it.pinned||it.used>0)}}.take(6)
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){items(recent,key={it.id}){album->AssistChip(onClick={c.prepareMove(row,album.path,native)},label={Text(album.title)})}}
             }
             if(c.prefs.actionButtons)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
@@ -641,7 +639,7 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
 @Composable fun AlbumPicker(c:AppController,row:AssetRow,dismiss:()->Unit,select:(String)->Unit){
     var filter by remember{mutableStateOf("")};var name by remember{mutableStateOf("")}
     val pins=c.albumPrefs.associateBy{it.id}
-    val albums=orderedAlbums(c.nativeAlbums,c.albumPrefs,c.prefs.albumOrder).filter{it.title.contains(filter,true)||it.path.contains(filter,true)}
+    val albums=orderedAlbums(c.albumsFor(row),c.albumPrefs,c.prefs.albumOrder).filter{it.title.contains(filter,true)||it.path.contains(filter,true)}
     val root=if(row.media(c.prefs.systemFavorites).video)"Movies/" else "Pictures/"
     AlertDialog(onDismissRequest=dismiss,title={Text(stringResource(R.string.album_picker))},text={
         Column{
@@ -704,7 +702,7 @@ fun orderedAlbums(albums:List<MediaStoreLibrary.NativeAlbum>,preferences:List<io
                     MetadataChip(bytesText(row.bytes)?:stringResource(R.string.unknown_size))
                     MetadataChip(dateLabel)
                 }
-                if(returnAction!=null)ReviewCheckbox(selected,!c.busy&&selectable,onToggle)else Checkbox(selected,onToggle,enabled=!c.busy&&selectable)
+                if(returnAction!=null)ReviewCheckbox(selected,!c.busy&&selectable,row.name,onToggle)else Checkbox(selected,onToggle,enabled=!c.busy&&selectable)
             }
             if(!row.present||row.confirmedTrash)Text(stringResource(R.string.limited),style=MaterialTheme.typography.labelSmall,modifier=Modifier.padding(bottom=if(returnAction!=null)8.dp else 0.dp))
         }

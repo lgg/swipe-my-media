@@ -76,7 +76,8 @@ class AppController(application: Application,private val savedState:SavedStateHa
         val current=navigation.current
         val catalog=activeCatalog?:return
         if(busy||current.destination!=Destination.VIEWER)return
-        suspendedViewers[current.id]=ViewerSnapshot(catalog,queueIDs,skippedIDs,passSkipped,reviewedSkipped,shufflePaused,shuffleCount)
+        suspendedViewers[current.id]=ViewerSnapshot(catalog,ViewerQueueState(queueIDs,skippedIDs,reviewedSkipped),passSkipped,
+            viewerScope,shufflePaused,shuffleCount,ShuffleClock.remaining(shuffleDeadline,android.os.SystemClock.elapsedRealtime()))
         clearViewer()
         updateNavigation(navigation.push(Destination.QUEUE))
     }
@@ -90,12 +91,12 @@ class AppController(application: Application,private val savedState:SavedStateHa
         val next=navigation.pop()
         if(next.current.destination==Destination.VIEWER)suspendedViewers.remove(next.current.id)?.let{snapshot->
             activeCatalog=snapshot.catalog
-            queueIDs=snapshot.queue
-            skippedIDs=snapshot.skipped
+            restoreViewerQueue(snapshot.state)
             passSkipped=snapshot.reviewing
-            reviewedSkipped=snapshot.reviewed
+            viewerScope=snapshot.scope
             shufflePaused=snapshot.paused
             shuffleCount=snapshot.count
+            if(!shufflePaused)scheduleShuffleTimer(snapshot.remainingMillis)
         }
         updateNavigation(next)
     }
@@ -131,9 +132,24 @@ class AppController(application: Application,private val savedState:SavedStateHa
     var shufflePaused by mutableStateOf(false);private set
     private var shuffleCount=0
     private var shuffleTimer:Job?=null
+    private var shuffleDeadline:Long?=null
+    private var viewerScope=Scope.ALL
+    private fun scheduleShuffleTimer(remainingMillis:Long?){
+        shuffleTimer?.cancel()
+        shuffleTimer=null
+        shuffleDeadline=null
+        if(remainingMillis==null||activeCatalog?.titleKey!="shuffle")return
+        if(remainingMillis<=0L){shufflePaused=true;return}
+        shuffleDeadline=android.os.SystemClock.elapsedRealtime()+remainingMillis
+        shuffleTimer=viewModelScope.launch{
+            delay(remainingMillis)
+            shuffleDeadline=null
+            shufflePaused=true
+        }
+    }
     fun restartShuffleLimit(){
-        shufflePaused=false;shuffleCount=0;shuffleTimer?.cancel()
-        if(activeCatalog?.titleKey=="shuffle"&&prefs.shuffleLimitMinutes>0)shuffleTimer=viewModelScope.launch{delay(prefs.shuffleLimitMinutes*60_000L);shufflePaused=true}
+        shufflePaused=false;shuffleCount=0
+        scheduleShuffleTimer(prefs.shuffleLimitMinutes.takeIf{it>0}?.times(60_000L))
     }
     private fun recordAdvance(){if(activeCatalog?.titleKey=="shuffle"){shuffleCount++;if(prefs.shuffleLimitCount>0&&shuffleCount>=prefs.shuffleLimitCount)shufflePaused=true}}
     var queueIDs by mutableStateOf<List<String>>(emptyList()); private set
@@ -145,11 +161,30 @@ class AppController(application: Application,private val savedState:SavedStateHa
     private var reviewInitialRows:MutableMap<String,AssetRow> = mutableMapOf()
     fun reviewRowsSnapshot():Map<String,AssetRow> = reviewInitialRows.toMap()
     fun rememberReviewRows(rows:List<AssetRow>){if(navigation.current.destination==Destination.SORTED)rows.forEach{reviewInitialRows[it.id]=it}}
-    private data class ViewerSnapshot(val catalog:Catalog,val queue:List<String>,val skipped:List<String>,val reviewing:Boolean,val reviewed:Set<String>,val paused:Boolean,val count:Int)
+    private data class ViewerSnapshot(val catalog:Catalog,val state:ViewerQueueState,val reviewing:Boolean,val scope:Scope,
+        val paused:Boolean,val count:Int,val remainingMillis:Long?)
     private val suspendedViewers=mutableMapOf<Long,ViewerSnapshot>()
+    private fun restoreViewerQueue(state:ViewerQueueState){
+        queueIDs=state.queue
+        skippedIDs=state.skipped
+        reviewedSkipped=state.reviewed
+    }
+    private fun reconcileViewerResets(resetIDs:Set<String>){
+        if(resetIDs.isEmpty())return
+        activeCatalog?.let{catalog->
+            restoreViewerQueue(ViewerQueueState(queueIDs,skippedIDs,reviewedSkipped).afterReset(catalog.assets.map{it.id},resetIDs))
+        }
+        suspendedViewers.replaceAll{_,snapshot->
+            snapshot.copy(state=snapshot.state.afterReset(snapshot.catalog.assets.map{it.id},resetIDs))
+        }
+    }
     var catalogCompletions by mutableStateOf<List<CatalogCompletionRow>>(emptyList());private set
     var albumPrefs by mutableStateOf<List<AlbumRow>>(emptyList());private set
-    var nativeAlbums by mutableStateOf<List<MediaStoreLibrary.NativeAlbum>>(emptyList());private set
+    private var nativeAlbums by mutableStateOf<List<MediaStoreLibrary.NativeAlbum>>(emptyList())
+    private var albumOwner by mutableStateOf<Pair<String,Long?>?>(null)
+    private var albumRequest:Job?=null
+    fun albumsFor(row:AssetRow):List<MediaStoreLibrary.NativeAlbum> =
+        if(albumOwner==(row.id to row.revised))nativeAlbums else emptyList()
     var celebrate by mutableStateOf(false)
     var story by mutableStateOf(false)
     var stopStoryPrompt by mutableStateOf(false)
@@ -186,7 +221,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
         val known=rowById;val skipped=skippedIDs.toHashSet()
         val source=currentSource;val eligibility=prefs.eligibility
         return queueIDs.firstNotNullOfOrNull{ id ->
-            if((!passSkipped && id in skipped)||(passSkipped&&id in reviewedSkipped)) null else known[id]?.takeIf{row->row.present&&row.decision==Decision.UNSORTED.name&&source.contains(row)&&MediaRules.eligible(listOf(row.media(prefs.systemFavorites)),eligibility,scope).isNotEmpty()}
+            if((!passSkipped && id in skipped)||(passSkipped&&id in reviewedSkipped)) null else known[id]?.takeIf{row->row.present&&row.decision==Decision.UNSORTED.name&&source.contains(row)&&MediaRules.eligible(listOf(row.media(prefs.systemFavorites)),eligibility,viewerScope).isNotEmpty()}
         }
     }
     private fun sourceNamespace()="${prefs.sourceVolume}:${prefs.source}:${prefs.recursive}:${scope.name}"
@@ -339,6 +374,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
     fun start(catalog:Catalog,shuffle:Boolean=false) {
         if(busy||navigation.current.destination.section==null)return
         busy=true
+        val sessionScope=scope
         viewModelScope.launch {
             try {
                 val stored=state.dao.queue(catalog.id)
@@ -357,6 +393,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
                 skippedIDs=skip;reviewedSkipped=stored.filter{it.reviewed}.mapTo(HashSet()){it.assetId}
                 passSkipped=remaining && state.dao.session(catalog.id)?.reviewing==true
                 if(!remaining)state.dao.upsertSession(QueueSessionRow(catalog.id,false))
+                viewerScope=sessionScope
                 activeCatalog=if(frozen)catalog.copy(assets=snapshot.mapNotNull{current[it]})else catalog
                 updateNavigation(navigation.push(Destination.VIEWER))
                 restartShuffleLimit()
@@ -365,7 +402,11 @@ class AppController(application: Application,private val savedState:SavedStateHa
         }
     }
     fun exit(){if(navigation.current.destination==Destination.VIEWER)back()}
-    private fun clearViewer(){shuffleTimer?.cancel();shufflePaused=false;activeCatalog=null;queueIDs=emptyList();skippedIDs=emptyList();passSkipped=false;reviewedSkipped=emptySet()}
+    private fun clearViewer(){
+        scheduleShuffleTimer(null)
+        albumRequest?.cancel();albumOwner=null;nativeAlbums=emptyList()
+        shufflePaused=false;activeCatalog=null;queueIDs=emptyList();skippedIDs=emptyList();passSkipped=false;reviewedSkipped=emptySet()
+    }
     fun reviewSkipped(){
         val id=activeCatalog?.id?:return
         if(busy)return
@@ -419,7 +460,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
         busy=true
         val confirmedIDs=ids.toSet()
         viewModelScope.launch{
-            try{state.resetSorting(confirmedIDs,onlySorted)}
+            try{reconcileViewerResets(state.resetSorting(confirmedIDs,onlySorted))}
             catch(e:CancellationException){throw e}
             catch(_:Exception){problem=R.string.error_state}
             finally{busy=false;if(refreshGate.pending)refresh()}
@@ -432,14 +473,26 @@ class AppController(application: Application,private val savedState:SavedStateHa
         }
     }
     fun clearMarks(){if(busy)return;viewModelScope.launch{try{for(row in pending)state.cancelMark(row.id)}catch(_:Exception){problem=R.string.error_state}}}
-    fun loadAlbums(){val row=current?:return;viewModelScope.launch{try{nativeAlbums=library.albums(row.id.substringBefore(':'),row.media(prefs.systemFavorites).video)}catch(_:Exception){problem=R.string.error_access}}}
+    fun loadAlbums(){
+        val row=current?:return
+        val owner=row.id to row.revised
+        albumRequest?.cancel()
+        if(albumOwner!=owner){nativeAlbums=emptyList();albumOwner=owner}
+        albumRequest=viewModelScope.launch{
+            try{
+                val result=library.albums(row.id.substringBefore(':'),row.media(prefs.systemFavorites).video)
+                if(current?.let{it.id to it.revised}==owner&&albumOwner==owner)nativeAlbums=result
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){if(current?.let{it.id to it.revised}==owner&&albumOwner==owner)problem=R.string.error_access}
+        }
+    }
     fun pinAlbum(id:String){viewModelScope.launch{val old=state.dao.album(id)?:AlbumRow(id);state.dao.upsertAlbum(old.copy(pinned=!old.pinned))}}
     fun returnQueued(ids:Set<String>,disableIndividualConfirmation:Boolean=false){
         if(busy||ids.isEmpty())return
         busy=true
         viewModelScope.launch {
             try{
-                state.returnQueued(ids)
+                reconcileViewerResets(state.returnQueued(ids))
                 if(disableIndividualConfirmation)settings{it.copy(confirmIndividualReturns=false)}
             }catch(e:CancellationException){throw e}
             catch(_:Exception){problem=R.string.error_state}
@@ -567,6 +620,7 @@ class AppController(application: Application,private val savedState:SavedStateHa
         }else refresh()
     }
     fun nativeResult(accepted:Boolean){
+        if(nativeResultInFlight)return
         val group=savedState.get<String>("nativeGroup")?:return
         nativeResultInFlight=true
         viewModelScope.launch {

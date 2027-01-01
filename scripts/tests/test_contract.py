@@ -174,6 +174,19 @@ class ContractTests(unittest.TestCase):
         self.assertIn("catalog?.reviewGroupsByDate?:true",review)
         self.assertIn("containerColor=MaterialTheme.colorScheme.error",review)
 
+    def test_android_audit_review_resource_and_session_boundaries(self):
+        root=ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia"
+        settings=(root/"ui/Settings.kt").read_text()
+        self.assertIn("decodeResource(context.resources,R.drawable.app_icon",settings)
+        self.assertIn("inScaled=false",settings)
+        self.assertNotIn("openRawResource(R.drawable",settings)
+        controller=(root/"AppController.kt").read_text()
+        self.assertIn("reconcileViewerResets(state.resetSorting(confirmedIDs,onlySorted))",controller)
+        self.assertIn("reconcileViewerResets(state.returnQueued(ids))",controller)
+        self.assertIn("eligibility,viewerScope",controller)
+        self.assertIn("scheduleShuffleTimer(snapshot.remainingMillis)",controller)
+        self.assertIn("albumOwner==(row.id to row.revised)",controller)
+
     def test_issue6_android_date_schema_migration_preserves_rows(self):
         import sqlite3
         source=(ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/data/LibraryDatabase.kt").read_text()

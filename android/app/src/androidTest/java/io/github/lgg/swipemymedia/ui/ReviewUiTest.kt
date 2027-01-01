@@ -87,4 +87,46 @@ class ReviewUiTest {
         compose.onNodeWithText("Compact list").performClick()
         compose.runOnIdle{assertEquals(ReviewMode.LIST, mode.value)}
     }
+
+    @Test fun catalogDateFilterAndDisplayModeRemainIndependent(){
+        val grouped=mutableStateOf(true)
+        val mode=mutableStateOf(ReviewMode.DETAILED)
+        val period=mutableStateOf<String?>(null)
+        var selections=0
+        compose.setContent{
+            SwipeTheme(Preferences()){
+                ReviewControls(mode.value,{mode.value=it},grouped.value,listOf("2026-01","unknown"),
+                    period.value,{period.value=it},true){selections++}
+            }
+        }
+        compose.onNodeWithText("All dates").performClick()
+        compose.onNodeWithText("Unknown date").performClick()
+        compose.runOnIdle{assertEquals("unknown",period.value)}
+        compose.onNodeWithContentDescription("Display mode: Detailed").performClick()
+        compose.onNodeWithText("Compact grid").performClick()
+        compose.onNodeWithText("Unknown date").assertHasClickAction()
+        compose.onNodeWithText("Select all").performClick()
+        compose.runOnIdle{assertEquals("unknown",period.value);assertEquals(1,selections);grouped.value=false}
+        compose.onNodeWithText("Unknown date").assertDoesNotExist()
+        compose.onNodeWithText("All dates").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Display mode: Compact grid").assertHasClickAction()
+        compose.onNodeWithText("Select all").assertHasClickAction()
+    }
+
+    @Test fun reviewReturnAndSelectionAreSeparateAccessibleActions(){
+        val selected=mutableStateOf(false)
+        var returned=0
+        compose.setContent{
+            SwipeTheme(Preferences()){
+                androidx.compose.foundation.layout.Row{
+                    ReviewAction(Mark.UNDO,io.github.lgg.swipemymedia.R.string.reset_item,true){returned++}
+                    ReviewCheckbox(selected.value,true,"photo.jpg"){selected.value=it}
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Select photo.jpg").performClick()
+        compose.runOnIdle{assertTrue(selected.value);assertEquals(0,returned)}
+        compose.onNodeWithContentDescription("Reset item").performClick()
+        compose.runOnIdle{assertEquals(1,returned);assertTrue(selected.value)}
+    }
 }

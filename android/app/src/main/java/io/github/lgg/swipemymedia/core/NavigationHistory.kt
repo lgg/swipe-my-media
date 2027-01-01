@@ -37,3 +37,22 @@ data class NavigationHistory(val entries:List<NavigationEntry> = listOf(Navigati
         }
     }
 }
+
+/** A live viewer retains its original membership when another route resets assets.
+ * The database still owns actual decisions; this only repairs presentation order. */
+data class ViewerQueueState(val queue:List<String>,val skipped:List<String>,val reviewed:Set<String>){
+    fun afterReset(members:List<String>,resetIDs:Set<String>):ViewerQueueState {
+        val affected=resetIDs.intersect(members.toSet()+queue)
+        if(affected.isEmpty())return this
+        return ViewerQueueState(
+            (queue+members.filter{it in affected}).distinct(),
+            skipped.filterNot{it in affected},
+            reviewed-affected
+        )
+    }
+}
+
+/** A nested route pauses the remaining time rather than restarting or dropping the limit. */
+object ShuffleClock {
+    fun remaining(deadline:Long?,now:Long):Long?=deadline?.let{(it-now).coerceAtLeast(0L)}
+}

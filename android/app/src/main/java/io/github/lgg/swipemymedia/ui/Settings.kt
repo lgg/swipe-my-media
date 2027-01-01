@@ -184,7 +184,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     add(R.string.about,R.string.about){Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp),modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){
         Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp)){
             // Decode full canonical bitmap without density pre-scaling or modifying its black margins.
-            val logo=remember(context.resources){context.resources.openRawResource(R.drawable.app_icon).use{android.graphics.BitmapFactory.decodeStream(it).asImageBitmap()}}
+            val logo=remember(context.resources){android.graphics.BitmapFactory.decodeResource(context.resources,R.drawable.app_icon,android.graphics.BitmapFactory.Options().apply{inScaled=false}).asImageBitmap()}
             Image(logo,stringResource(R.string.app_name),Modifier.size(96.dp),filterQuality=FilterQuality.High)
             Text(stringResource(R.string.app_name),style=MaterialTheme.typography.titleMedium.copy(fontSize=22.sp,lineHeight=25.sp))
             Text(stringResource(R.string.version_label,io.github.lgg.swipemymedia.BuildConfig.VERSION_NAME),style=MaterialTheme.typography.bodySmall)
