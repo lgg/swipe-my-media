@@ -22,6 +22,28 @@ async function fixture(tag,userAgent="iPhone",hash=""){
     return {elements,context};
 }
 (async()=>{
+    const obtainium=html.match(/id="obtainium"[^>]+href="([^"]+)"/)[1];
+    const config=JSON.parse(decodeURIComponent(obtainium.substring("obtainium://app/".length)));
+    const settings=JSON.parse(config.additionalSettings);
+    assert.equal(config.id,"io.github.lgg.swipemymedia");
+    assert.equal(config.url,"https://github.com/lgg/swipe-my-media");
+    assert.equal(settings.versionSource,"source");
+    assert.equal(settings.installedVersionMatch,"name");
+    assert.equal(settings.versionDetection,true);
+    assert.equal(settings.useVersionCodeAsOSVersion,false);
+    assert.equal(settings.matchGroupToUse,"$0");
+    assert.equal(settings.verifyLatestTag,true);
+    assert.equal(settings.fallbackToOlderReleases,true);
+    assert.equal(settings.trackOnly,false);
+    assert.equal(new RegExp(settings.versionExtractionRegEx).exec("android-v1.2.0")[0],"1.2.0");
+    assert.equal(new RegExp(settings.versionExtractionRegEx).exec("v1.1.0")[0],"1.1.0");
+    assert.equal(new RegExp(settings.apkFilterRegEx).test("SwipeMyMedia-android.apk"),true);
+    assert.equal(new RegExp(settings.apkFilterRegEx).test("SwipeMyMedia-ios.ipa"),false);
+    const readme=fs.readFileSync(path.join(__dirname,"../../README.md"),"utf8");
+    const redirect=new URL(readme.match(/\[Add to Obtainium\]\((https:[^)]+)\)/)[1]);
+    assert.equal(redirect.hostname,"apps.obtainium.imranr.dev");
+    assert.equal(redirect.pathname,"/redirect");
+    assert.equal(redirect.searchParams.get("r"),obtainium);
     const {elements,context}=await fixture("v23.4.5");
     const ipa="https://github.com/lgg/swipe-my-media/releases/download/v23.4.5/SwipeMyMedia-ios.ipa";
     assert.equal(elements.get("ios").hidden,false);

@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
     fun setDuel(group:List<Candidate>,next:DuelState){
         try{checkpoint.save(key(group),next);duel=next}catch(_:Exception){c.problem=R.string.error_state}
     }
-    BackHandler(enabled=!submitting){close()}
+    BackHandler{if(!submitting&&!c.busy)close()}
     LaunchedEffect(duplicates){
         val analyzer=LocalAnalysis(context,c.library)
         val rows=c.scopedMedia.mapNotNull{known[it.id]}.filter{duplicates||it.decision==Decision.UNSORTED.name}
@@ -63,7 +63,7 @@ import kotlinx.coroutines.launch
     }
     Column(Modifier.fillMaxSize().padding(16.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){SmallIcon(Mark.BACK,R.string.back,!submitting,close);Text(stringResource(if(duplicates)R.string.duplicates else R.string.series),style=MaterialTheme.typography.titleLarge)}
-        if(scanning){LinearProgressIndicator(progress={if(total==0)0f else count.toFloat()/total},modifier=Modifier.fillMaxWidth());Text(stringResource(R.string.count_total,count,total))}
+        if(scanning){if(total==0)IndeterminateCleanProgress()else CleanProgress(count.toFloat()/total);Text(stringResource(R.string.count_total,count,total))}
         else {
             if(unreadable>0)Text(stringResource(R.string.analysis_unavailable,unreadable),style=MaterialTheme.typography.bodySmall)
             if(duplicates){

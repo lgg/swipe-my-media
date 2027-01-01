@@ -71,7 +71,8 @@ class ContractTests(unittest.TestCase):
     def test_installation_routes(self):
         page = (ROOT / "pages/index.html").read_text(encoding="utf-8")
         script = (ROOT / "pages/install.js").read_text(encoding="utf-8")
-        self.assertIn("obtainium://add/https://github.com/lgg/swipe-my-media", page)
+        self.assertIn("obtainium://app/", page)
+        self.assertIn("https://apps.obtainium.imranr.dev/redirect?r=", (ROOT / "README.md").read_text())
         self.assertIn("https://lgg.github.io/swipe-my-media/source.json", page)
         for route in ("altstore://source?url=", "sidestore://source?url=", "livecontainer://install?url="):
             self.assertIn(route, script)
@@ -154,7 +155,24 @@ class ContractTests(unittest.TestCase):
         self.assertIn(".tint(.red)",root)
         kotlin=(ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/ui/SwipeApp.kt").read_text(encoding="utf-8")
         self.assertIn("Modifier.align(Alignment.Center)",kotlin)
-        self.assertIn("MaterialTheme.colorScheme.error",kotlin)
+        review=(ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/ui/ReviewScreens.kt").read_text(encoding="utf-8")
+        self.assertIn("containerColor=MaterialTheme.colorScheme.error",review)
+        self.assertIn("c.prepareTrash(selection,it)",review)
+
+    def test_android_review_progress_and_navigation_contract(self):
+        ui=ROOT / "android/app/src/main/java/io/github/lgg/swipemymedia/ui"
+        source="\n".join(p.read_text() for p in ui.glob("*.kt"))
+        self.assertNotIn("LinearProgressIndicator(",source)
+        self.assertIn("ProgressBarRangeInfo(fraction,0f..1f)",source)
+        self.assertIn("ProgressBarRangeInfo.Indeterminate",source)
+        self.assertEqual(len(re.findall(r"(?<![A-Za-z])Switch\(",source)),1)
+        self.assertNotRegex(source,r"c\.section\s*=(?!=)")
+        review=(ui/"ReviewScreens.kt").read_text()
+        self.assertIn("ReviewSelection.confirmation(snapshot,validIDs)",review)
+        self.assertIn("onlySorted=!entireCatalog",review)
+        self.assertIn("c.prefs.sortedMode else c.prefs.queueMode",review)
+        self.assertIn("catalog?.reviewGroupsByDate?:true",review)
+        self.assertIn("containerColor=MaterialTheme.colorScheme.error",review)
 
     def test_issue6_android_date_schema_migration_preserves_rows(self):
         import sqlite3

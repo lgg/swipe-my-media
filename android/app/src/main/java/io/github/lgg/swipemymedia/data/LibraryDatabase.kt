@@ -120,6 +120,8 @@ interface LibraryDao {
     fun observeLifetime(): Flow<List<LifetimeRow>>
     @Query("SELECT * FROM queue WHERE catalog = :catalog ORDER BY position")
     suspend fun queue(catalog: String): List<QueueRow>
+    @Query("SELECT * FROM queue WHERE catalog LIKE '%/top/%' ORDER BY catalog,position")
+    fun observeTopQueues(): Flow<List<QueueRow>>
     @Query("DELETE FROM queue WHERE catalog = :catalog AND assetId = :id")
     suspend fun removeQueueEntry(catalog: String,id: String)
     @Upsert suspend fun upsertQueue(row: QueueRow)
@@ -332,9 +334,9 @@ class LibraryState(private val db: LibraryDatabase) {
         }
     }
 
-    suspend fun resetSorting(ids: Collection<String>) = db.withTransaction {
+    suspend fun resetSorting(ids: Collection<String>,onlySorted:Boolean=false) = db.withTransaction {
         for (id in ids.distinct()) dao.asset(id)?.let { row ->
-            if(row.present && !row.confirmedTrash){dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null));dao.invalidateHistory(id);dao.clearAssetQueues(id)}
+            if(row.present && !row.confirmedTrash && (!onlySorted||row.decision!=Decision.UNSORTED.name)){dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null));dao.invalidateHistory(id);dao.clearAssetQueues(id)}
         }
     }
 }
