@@ -48,3 +48,38 @@ struct SizePriorityQueue {
     }
     mutating func clear(){ids.removeAll()}
 }
+
+// Synchronous, value-only planning. AppModel owns the mutable state on MainActor;
+// the resource reader receives only the chosen rows, never the live model.
+enum SizeBatchPlanner {
+    static let batchLimit=6
+
+    static func eligible(_ row:AssetRow,attempts:[String:Int64?],checkAvailability:Bool,availability:[String:Bool])->Bool {
+        row.present && !row.confirmedTrash && attempts.index(forKey:row.id)==nil &&
+            (row.bytes==nil || checkAvailability && availability[row.id] != true)
+    }
+
+    static func choose(currentID:String?,rowsByID:[String:AssetRow],attempts:[String:Int64?],
+                       checkAvailability:Bool,availability:[String:Bool],backlog:[String],
+                       cursor:inout Int,priorities:inout SizePriorityQueue)->[AssetRow] {
+        var candidates=[AssetRow]()
+        var seen=Set<String>()
+        func add(_ id:String,unknownOnly:Bool=false){
+            guard let row=rowsByID[id],(!unknownOnly || row.bytes==nil),
+                  eligible(row,attempts:attempts,checkAvailability:checkAvailability,availability:availability),
+                  seen.insert(id).inserted else{return}
+            candidates.append(row)
+        }
+        if let currentID{add(currentID)}
+        // Never pop a valid priority that cannot fit. Always leave room for
+        // one unknown background asset so scrolling cannot starve the library.
+        while candidates.count<batchLimit-1,let id=priorities.take(1).first{add(id)}
+        while candidates.count<batchLimit && cursor<backlog.count {
+            let id=backlog[cursor];cursor+=1
+            add(id,unknownOnly:true)
+        }
+        // Once the backlog is exhausted, use all remaining capacity.
+        while candidates.count<batchLimit,let id=priorities.take(1).first{add(id)}
+        return candidates
+    }
+}

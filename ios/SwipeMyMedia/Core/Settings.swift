@@ -49,7 +49,7 @@ struct Preferences: Codable {
         else if section != .home{sections.removeAll{$0==section}}
     }
     mutating func moveSection(_ section:Section,to target:Section){
-        guard section != target,let from=sections.firstIndex(of:section),let to=sections.firstIndex(of:target) else{return}
+        guard section != target,sections.contains(section),let to=sections.firstIndex(of:target) else{return}
         sections=NavigationOrder.moving(sections,section,to:to)
     }
     var theme = Theme.system

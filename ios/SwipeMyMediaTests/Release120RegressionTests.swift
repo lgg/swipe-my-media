@@ -130,6 +130,58 @@ final class Release120RegressionTests:XCTestCase {
         XCTAssertTrue(priorities.ids.isEmpty)
     }
 
+    func testSizeBatchUsesLatestRowsAndReservesBacklogWithoutDroppingPriority(){
+        var assets=(0..<14).map{row($0)}
+        assets[1].revised=nil // An attempted nil revision still occupies a dictionary key.
+        assets[2].present=false
+        assets[3].confirmedTrash=true
+        assets[4].bytes=42
+        assets[5].bytes=42
+        let rows=Dictionary(uniqueKeysWithValues:assets.map{($0.id,$0)})
+        let ids=assets.map(\.id)
+        var attempts=[String:Int64?]()
+        attempts.updateValue(nil,forKey:ids[1])
+        var priorities=SizePriorityQueue()
+        for id in [ids[8],ids[7],ids[6],ids[5],ids[4],ids[3],ids[2],ids[1],ids[0],"deleted"]{priorities.prioritize(id)}
+        var cursor=0
+        let availability=[ids[4]:true]
+        let first=SizeBatchPlanner.choose(currentID:ids[0],rowsByID:rows,attempts:attempts,
+            checkAvailability:true,availability:availability,backlog:ids,cursor:&cursor,priorities:&priorities)
+        XCTAssertEqual(first.map(\.id),[ids[0],ids[5],ids[6],ids[7],ids[8],ids[9]])
+        XCTAssertEqual(first.count,SizeBatchPlanner.batchLimit)
+        for asset in first{attempts.updateValue(asset.revised,forKey:asset.id)}
+        // A newly visible asset goes first, but the backlog continues advancing.
+        priorities.prioritize(ids[13])
+        let second=SizeBatchPlanner.choose(currentID:ids[0],rowsByID:rows,attempts:attempts,
+            checkAvailability:false,availability:availability,backlog:ids,cursor:&cursor,priorities:&priorities)
+        XCTAssertEqual(second.map(\.id),[ids[13],ids[10],ids[11],ids[12]])
+        XCTAssertTrue(priorities.ids.isEmpty)
+        XCTAssertEqual(cursor,ids.count)
+        XCTAssertTrue(SizeBatchPlanner.choose(currentID:nil,rowsByID:rows,attempts:attempts,
+            checkAvailability:false,availability:availability,backlog:ids,cursor:&cursor,priorities:&priorities).isEmpty)
+        // Explicit retry can revisit an attempted asset even after the backlog cursor passed it.
+        attempts.removeValue(forKey:ids[1]);priorities.prioritize(ids[1])
+        XCTAssertEqual(SizeBatchPlanner.choose(currentID:nil,rowsByID:rows,attempts:attempts,
+            checkAvailability:false,availability:availability,backlog:ids,cursor:&cursor,priorities:&priorities).map(\.id),[ids[1]])
+    }
+
+    func testSizeBatchRetainsOverflowingPriorityAndFillsCapacityAfterBacklog(){
+        let assets=(0..<9).map{row($0,bytes:$0==8 ? nil:42)}
+        let rows=Dictionary(uniqueKeysWithValues:assets.map{($0.id,$0)}),ids=assets.map(\.id)
+        var priorities=SizePriorityQueue(),cursor=0
+        var attempts=[String:Int64?]()
+        for id in ids[1...7].reversed(){priorities.prioritize(id)}
+        let first=SizeBatchPlanner.choose(currentID:ids[0],rowsByID:rows,attempts:attempts,
+            checkAvailability:true,availability:[:],backlog:[ids[8]],cursor:&cursor,priorities:&priorities)
+        XCTAssertEqual(first.map(\.id),[ids[0],ids[1],ids[2],ids[3],ids[4],ids[8]])
+        XCTAssertEqual(priorities.ids,[ids[5],ids[6],ids[7]])
+        for asset in first{attempts.updateValue(asset.revised,forKey:asset.id)}
+        let second=SizeBatchPlanner.choose(currentID:ids[0],rowsByID:rows,attempts:attempts,
+            checkAvailability:true,availability:[:],backlog:[ids[8]],cursor:&cursor,priorities:&priorities)
+        XCTAssertEqual(second.map(\.id),[ids[5],ids[6],ids[7]])
+        XCTAssertTrue(priorities.ids.isEmpty)
+    }
+
     func testPersistentChangeInvalidatesSizeWithoutARevision()async throws{
         let db=try LibraryDatabase(path:":memory:")
         var unversioned=row(1);unversioned.revised=nil

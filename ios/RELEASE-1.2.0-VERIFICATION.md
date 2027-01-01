@@ -60,3 +60,7 @@ Batch grouping is now exercised through the production SQLite namespace API by a
 | 12 — Viewer | Progress/metadata/media layout, stable gestures and controls; physical visual matrix |
 | 13 — Source | Existing independent metadata generation, promotion verification, contract tests and real post-publication source validation |
 | 14 — Release | iOS version/build/intent and native/shared CI on exact source tree; no device results claimed |
+
+## Follow-up to native compiler failure
+
+The native verification at SHA `76d8fd21ce7591ea8264c9960bfdb380938bc87c` stopped before running tests: Xcode rejected the size worker's nested helper because it accessed `MainActor` state from a nonisolated context. The size orchestration now explicitly runs on the main actor and sends an immutable batch to the detached PhotoKit reader. Pure `SizeBatchPlanner` selects from the latest indexed rows, preserving a hard six-item limit, one backlog slot while unknown sizes remain, deduplication (including attempted nil revisions), queued overflow and explicit retries. Interrupted or failed batches release unsettled attempts; reload invalidates tracked attempts even if a failed read never established availability. The existing authorization, generation, transactional cache-write and cancellation checks remain in place. Two native regression tests cover these planning boundaries. No Xcode check was weakened; the new SHA must still pass native unit/UI tests and Release IPA compilation.

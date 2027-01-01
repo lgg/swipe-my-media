@@ -256,41 +256,33 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         if Self.uiFixture{return}
         #endif
         guard access,let store else{return}
-        if let priority,let row=rowByID[priority],sizeAttempts.index(forKey:priority)==nil,
-           row.bytes==nil || preferences.availability && localAvailability[priority] != true{
+        if let priority,let row=rowByID[priority],
+           SizeBatchPlanner.eligible(row,attempts:sizeAttempts,checkAvailability:preferences.availability,availability:localAvailability){
             sizePriority.prioritize(priority)
         }
         guard sizeTask==nil else{return}
-        guard !sizePriority.ids.isEmpty || rows.contains(where:{$0.bytes==nil && sizeAttempts.index(forKey:$0.id)==nil}) else{return}
+        let queue=rows.filter{ $0.bytes==nil && SizeBatchPlanner.eligible($0,attempts:sizeAttempts,checkAvailability:false,availability:[:]) }.map(\.id)
+        guard !sizePriority.ids.isEmpty || !queue.isEmpty else{return}
         let generation=UUID();sizeGeneration=generation
         let authorization=PhotoLibrary.authorization
         sizeChecking=true;sizeProgress=0
-        sizeTotal=max(1,rows.filter{$0.bytes==nil && sizeAttempts.index(forKey:$0.id)==nil}.count)
+        sizeTotal=max(1,queue.count)
         let library=photos
-        let queue=rows.filter{$0.bytes==nil}
-        sizeTask=Task{
+        sizeTask=Task{@MainActor in
             var cursor=0,failed=false
             defer{
                 if sizeGeneration==generation{
+                    // A canceled/failed batch did not fully settle. Allow its
+                    // unpublished results to be attempted on the next refresh.
+                    for id in sizeInFlight{sizeAttempts.removeValue(forKey:id)}
                     sizeTask=nil;sizeChecking=false;sizeInFlight.removeAll()
-                    if !failed && !Task.isCancelled{startSizeResolution(priority:current?.id)}
+                    if !failed && !Task.isCancelled && PhotoLibrary.authorization==authorization{startSizeResolution(priority:current?.id)}
                 }
             }
             while !Task.isCancelled && sizeGeneration==generation && PhotoLibrary.authorization==authorization {
-                var candidates=[AssetRow]()
-                var seen=Set<String>()
-                func add(_ row:AssetRow){
-                    guard row.present,self.sizeAttempts.index(forKey:row.id)==nil,seen.insert(row.id).inserted else{return}
-                    if row.bytes==nil || self.preferences.availability && self.localAvailability[row.id] != true{candidates.append(row)}
-                }
-                if let current{add(current)}
-                for id in sizePriority.take(5){if let row=rowByID[id]{add(row)}}
-                // Reserve at least one slot for background coverage even during rapid scrolling.
-                let backlogStart=candidates.count
-                while (candidates.count<6 || candidates.count==backlogStart) && cursor<queue.count{
-                    let id=queue[cursor].id;cursor+=1
-                    if let row=rowByID[id],row.bytes==nil{add(row)}
-                }
+                let candidates=SizeBatchPlanner.choose(currentID:current?.id,rowsByID:rowByID,attempts:sizeAttempts,
+                    checkAvailability:preferences.availability,availability:localAvailability,backlog:queue,
+                    cursor:&cursor,priorities:&sizePriority)
                 guard !candidates.isEmpty else{break}
                 for row in candidates{sizeAttempts.updateValue(row.revised,forKey:row.id)}
                 sizeInFlight=Set(candidates.map(\.id))
@@ -409,7 +401,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         do{
             let next=try store.assets()
             let map=Dictionary(uniqueKeysWithValues:next.map{($0.id,$0)})
-            let stale=localAvailability.keys.filter{map[$0]==nil || map[$0]?.revised != rowByID[$0]?.revised || map[$0]?.indexGeneration != rowByID[$0]?.indexGeneration}
+            let tracked=Set(localAvailability.keys).union(sizeAttempts.keys)
+            let stale=tracked.filter{map[$0]==nil || map[$0]?.revised != rowByID[$0]?.revised || map[$0]?.indexGeneration != rowByID[$0]?.indexGeneration}
             for id in stale{localAvailability.removeValue(forKey:id);sizeAttempts.removeValue(forKey:id)}
             rowByID=map;if rows != next{rows=next}
             pending=try store.pending();lifetime=try store.lifetime();history=try store.history()
