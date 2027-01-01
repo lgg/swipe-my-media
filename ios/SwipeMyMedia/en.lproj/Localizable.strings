@@ -394,3 +394,14 @@
 "version_label" = "version %1$@";
 
 "keywords_about" = "Send feedback Star on GitHub created by lgg version Swipe My Media";
+"mark_unsorted_opt_out" = "Mark as unsorted and don’t ask again for individual files";
+"reset_selected_sorting" = "Reset selected sorting status";
+"review_display_mode" = "Display mode";
+"detailed" = "Detailed";
+"screencasts_home" = "Screencasts";
+"heading_background_checks" = "Background library checks";
+"batch_size_helper" = "Applies only in Batch mode. Changing the size regroups files without resetting their sorting status";
+"load_media" = "Retry / load from iCloud";
+"reset_item_explanation" = "This file will become available for sorting again. It will not be deleted.";
+"reset_selected_prompt" = "Reset sorting status for %d files? No media files will be deleted.";
+"index_checking" = "Checking media index";

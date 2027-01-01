@@ -20,13 +20,16 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.lgg.swipemymedia
-        MARKETING_VERSION: 1.1.0
-        CURRENT_PROJECT_VERSION: 6
+        MARKETING_VERSION: 1.2.0
+        CURRENT_PROJECT_VERSION: 7
         SWIFT_VERSION: 5.0
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: SwipeMyMedia/Info.plist
         GENERATE_INFOPLIST_FILE: NO
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
     dependencies:
       - package: GRDB
   SwipeMyMediaTests:
@@ -42,6 +45,17 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: 5.0
+  SwipeMyMediaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - SwipeMyMediaUITests
+    dependencies:
+      - target: SwipeMyMedia
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: 5.0
 schemes:
   SwipeMyMedia:
     build:
@@ -50,3 +64,4 @@ schemes:
     test:
       targets:
         - SwipeMyMediaTests
+        - SwipeMyMediaUITests

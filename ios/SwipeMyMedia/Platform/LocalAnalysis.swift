@@ -26,13 +26,20 @@ struct LocalAnalysis {
             let resources=library.mediaResources(asset)
             guard !resources.isEmpty else{unreadable+=1;continue}
             do{
-                var pieces=[String]();var size:Int64=0
+                var pieces=[String]();var sizes=[PHAssetResourceType:Int64]()
                 for resource in resources {
                     let result=try await library.exactDigest(resource:resource)
-                    let (sum,overflow)=size.addingReportingOverflow(result.bytes);if overflow{throw PhotoLibraryError.operationFailed};size=sum
+                    if sizes[resource.type]==nil{sizes[resource.type]=result.bytes}
                     pieces.append("\(resource.type.rawValue):\(result.digest):\(result.bytes)")
                 }
                 let digest=SHA256.hash(data:Data(pieces.sorted().joined(separator:"\n").utf8)).map{String(format:"%02x",$0)}.joined()
+                var size:Int64=0
+                let sizeResources=library.sizeResources(resources,video:asset.mediaType == .video,live:asset.mediaSubtypes.contains(.photoLive))
+                guard !sizeResources.isEmpty else{throw PhotoLibraryError.operationFailed}
+                for resource in sizeResources{
+                    guard let bytes=sizes[resource.type] else{throw PhotoLibraryError.operationFailed}
+                    let (sum,overflow)=size.addingReportingOverflow(bytes);guard !overflow else{throw PhotoLibraryError.operationFailed};size=sum
+                }
                 save(row,digest:digest,bytes:size)
                 groups[digest,default:[]].append(candidate(row,bytes:size,sync:sync))
             }catch{if Task.isCancelled{return ([],unreadable)};unreadable+=1;continue}

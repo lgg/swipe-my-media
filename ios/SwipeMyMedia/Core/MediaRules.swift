@@ -137,9 +137,10 @@ enum MediaRules {
             !eligible.isEmpty && processed == eligible.count && globalPending == 0)
     }
 
-    // New arrivals belong to Home; an already-open session retains its ID snapshot.
+    // New arrivals belong to Home. An open session retains its ID snapshot,
+    // but no longer accessible/deleted members are not phantom unfinished cards.
     static func sessionProgress(_ ids:[String],decisions:[String:Decision])->Progress{
-        let members=Set(ids)
+        let members=Set(ids).intersection(decisions.keys)
         let processed=members.filter{ id in
             guard let decision=decisions[id] else{return false}
             return decision != .unsorted

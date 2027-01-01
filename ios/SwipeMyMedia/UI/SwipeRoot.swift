@@ -23,6 +23,7 @@ func dateTimeText(_ value:Date,preferences:Preferences)->String{
 }
 func byteText(_ bytes:Int64?)->String{
     guard let bytes else{return L("unknown_size")}
+    if bytes==0{return "0 B"}
     let formatter=ByteCountFormatter();formatter.countStyle = .file
     return formatter.string(fromByteCount:bytes)
 }
@@ -38,24 +39,25 @@ struct NativeGlass:ViewModifier{
 struct IconButton:View{
     let mark:Mark;let label:String;let action:()->Void
     @Environment(\.isEnabled) var enabled
-    var body:some View{Button(action:action){AppIcon(mark:mark,label:label,color:.primary.opacity(enabled ? 1:0.38)).frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel(label).modifier(NativeGlass())}
+    var body:some View{Button(action:action){AppIcon(mark:mark,label:label,color:.primary.opacity(enabled ? 1:0.38)).frame(width:44,height:44).contentShape(Rectangle())}.buttonStyle(.plain).accessibilityLabel(label).modifier(NativeGlass())}
 }
 struct Metric:View{
     let number:String;let label:String
     var body:some View{VStack(spacing:3){Text(number).font(.title2.weight(.medium).monospacedDigit()).multilineTextAlignment(.center);Text(label).font(.caption).multilineTextAlignment(.center)}.frame(maxWidth:.infinity)}
 }
 private struct MetricValueHeight:PreferenceKey{
-    static var defaultValue:CGFloat=44
+    static var defaultValue:CGFloat=0
     static func reduce(value:inout CGFloat,nextValue:()->CGFloat){value=max(value,nextValue())}
 }
 struct AlignedMetricRow<Value:View>:View{
     let indices:[Int]
     let labels:[String]
     var actionIndex:Int?=nil
+    var compact=false
     var action:(()->Void)?=nil
     @ViewBuilder let value:(Int)->Value
-    @State private var height:CGFloat=44
-    init(indices:[Int],labels:[String],actionIndex:Int?=nil,action:(()->Void)?=nil,@ViewBuilder value:@escaping (Int)->Value){self.indices=indices;self.labels=labels;self.actionIndex=actionIndex;self.action=action;self.value=value}
+    @State private var height:CGFloat=0
+    init(indices:[Int],labels:[String],actionIndex:Int?=nil,compact:Bool=false,action:(()->Void)?=nil,@ViewBuilder value:@escaping (Int)->Value){self.indices=indices;self.labels=labels;self.actionIndex=actionIndex;self.compact=compact;self.action=action;self.value=value}
     var body:some View{
         HStack(alignment:.top,spacing:4){
             ForEach(indices,id:\.self){index in
@@ -66,18 +68,19 @@ struct AlignedMetricRow<Value:View>:View{
         }.onPreferenceChange(MetricValueHeight.self){height=$0}
     }
     private func cell(_ index:Int)->some View{
-        VStack(spacing:3){
+        VStack(spacing:compact ? 2:3){
             value(index).fixedSize(horizontal:false,vertical:true)
                 .background{GeometryReader{proxy in Color.clear.preference(key:MetricValueHeight.self,value:proxy.size.height)}}
-                .frame(minHeight:height)
-            Text(labels[index]).font(.caption2).multilineTextAlignment(.center)
+                .frame(minHeight:compact ? height:max(44,height))
+            Text(labels[index]).font(.caption2).multilineTextAlignment(.center).lineSpacing(0)
         }.frame(minWidth:76,maxWidth:.infinity).accessibilityElement(children:.combine)
     }
 }
 struct AlignedMetrics:View{
     let values:[String];let labels:[String]
+    var compact=false
     var body:some View{
-        AlignedMetricRow(indices:Array(values.indices),labels:labels){index in
+        AlignedMetricRow(indices:Array(values.indices),labels:labels,compact:compact){index in
             Text(values[index]).font(.title3.monospacedDigit()).multilineTextAlignment(.center)
         }
     }
@@ -85,42 +88,44 @@ struct AlignedMetrics:View{
 struct SwipeRoot:View{
     @ObservedObject var model:AppModel
     @Environment(\.colorScheme) var colors
-    @State private var wizard=false
     @State private var analysisMode:Bool?=nil
     var body:some View{
         ZStack{
             (colors == .dark ? Color.black:Color(rgb:0xFAFAFA)).ignoresSafeArea()
-            if !model.preferences.onboarded || wizard{SetupView(model:model){model.update{$0.onboarded=true};wizard=false}}
-            else if !model.access && (model.active != nil || model.reviewSorted != nil){
-                VStack(spacing:16){Text(L("access"));Button(L("grant_access")){model.requestAccess()};Button(L("back")){model.exit();model.reviewSorted=nil}}
-            }
-            else if let catalog=model.reviewSorted{SortedReview(model:model,catalog:catalog)}
-            else if model.active != nil{Viewer(model:model)}
+            if !model.preferences.onboarded{SetupView(model:model){model.update{$0.onboarded=true}}}
             else{
-                VStack(spacing:0){
-                    sectionHeader
-                    Group{
-                        switch model.section{
-                        case .home: HomeView(model:model,analysis:{analysisMode=$0})
-                        case .deletionQueue: TrashView(model:model)
-                        case .statistics: Statistics(model:model)
-                        case .settings: SettingsView(model:model,wizard:{wizard=true})
-                        case .guide: GuideView(model:model)
-                        case .history: GutterScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();VStack(alignment:.trailing){Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption);if row.undone||row.invalidated{Text(L(row.undone ? "action_undone":"undo_unavailable")).font(.caption)}}}}}}
-                        case .achievements: AchievementsView(model:model)
+                NavigationStack(path:Binding(get:{model.routes},set:{model.setRoutes($0)})){
+                    VStack(spacing:0){
+                        sectionHeader
+                        sectionContent(model.section).frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .padding(.bottom,model.preferences.bottomNavigation && model.section != .settings && model.section != .deletionQueue ? 8:0)
+                        if model.preferences.bottomNavigation{
+                            HStack{
+                                ForEach(model.preferences.sections,id:\.self){section in
+                                    Button{model.section=section}label:{
+                                        VStack(spacing:3){
+                                            AppIcon(mark:section.icon,label:section.label,color:model.section == section ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)
+                                            if model.section==section{Text(section.label).font(.caption2).lineLimit(1).minimumScaleFactor(0.65)}
+                                        }.frame(maxWidth:.infinity,minHeight:50)
+                                    }.buttonStyle(.plain).accessibilityLabel(section.label).accessibilityAddTraits(model.section==section ? .isSelected:[])
+                                }
+                            }.padding(.horizontal,8).background(colors == .dark ? Color(rgb:0x18181B):.white)
                         }
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                    if model.preferences.bottomNavigation{
-                        HStack{
-                            ForEach(model.preferences.sections,id:\.self){section in
-                                Button{model.section=section}label:{
-                                    VStack(spacing:3){
-                                        AppIcon(mark:section.icon,label:section.label,color:model.section == section ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)
-                                        if model.section==section{Text(section.label).font(.caption2).lineLimit(1).minimumScaleFactor(0.65)}
-                                    }.frame(maxWidth:.infinity,minHeight:50)
-                                }.buttonStyle(.plain).accessibilityLabel(section.label).accessibilityAddTraits(model.section==section ? .isSelected:[])
-                            }
-                        }.padding(.horizontal,8).background(colors == .dark ? Color(rgb:0x18181B):.white)
+                    }.toolbar(.hidden,for:.navigationBar)
+                    .navigationDestination(for:AppRoute.self){route in
+                        switch route{
+                        case .section(let section):
+                            sectionContent(section).navigationTitle(section.label).navigationBarTitleDisplayMode(.inline).toolbar(.visible,for:.navigationBar)
+                        case .setup:
+                            SetupView(model:model){model.pop()}.navigationTitle(L("wizard")).navigationBarTitleDisplayMode(.inline).toolbar(.visible,for:.navigationBar)
+                        case .viewer:
+                            if model.access{Viewer(model:model).toolbar(.hidden,for:.navigationBar).navigationBarBackButtonHidden(true)}
+                            else{accessUnavailable.toolbar(.visible,for:.navigationBar)}
+                        case .sorted:
+                            if model.access,let catalog=model.reviewSorted{
+                                SortedReview(model:model,catalog:catalog).navigationTitle(catalogTitle(catalog)).navigationBarTitleDisplayMode(.inline).toolbar(.visible,for:.navigationBar)
+                            }else{accessUnavailable.toolbar(.visible,for:.navigationBar)}
+                        }
                     }
                 }
             }
@@ -143,6 +148,20 @@ struct SwipeRoot:View{
         .alert(L("app_name"),isPresented:Binding(get:{model.problem != nil},set:{if !$0{model.problem=nil}})){
             Button(L("dismiss"),role:.cancel){model.problem=nil}
         }message:{Text(model.problem ?? "")}
+    }
+    private var accessUnavailable:some View{
+        VStack(spacing:16){Text(L("access"));Button(L("grant_access")){model.requestAccess()}}
+    }
+    @ViewBuilder private func sectionContent(_ section:Section)->some View {
+        switch section{
+        case .home: HomeView(model:model,analysis:{analysisMode=$0})
+        case .deletionQueue: TrashView(model:model)
+        case .statistics: Statistics(model:model)
+        case .settings: SettingsView(model:model,wizard:{model.push(.setup)})
+        case .guide: GuideView(model:model)
+        case .history: GutterScrollView{LazyVStack(alignment:.leading,spacing:14){if model.history.isEmpty{Text(L("no_history"))};ForEach(model.history){row in HStack{AppIcon(mark:(SortAction(rawValue:row.action) ?? .none).icon,label:L(row.action));Text(L(row.action));Spacer();VStack(alignment:.trailing){Text(dateTimeText(Date(timeIntervalSince1970:Double(row.eventTime)),preferences:model.preferences)).font(.caption);if row.undone||row.invalidated{Text(L(row.undone ? "action_undone":"undo_unavailable")).font(.caption)}}}}}}
+        case .achievements: AchievementsView(model:model)
+        }
     }
     private var overflowMenu:some View{
         Menu{
@@ -171,11 +190,14 @@ struct SwipeRoot:View{
 }
 struct SummaryView:View{
     @ObservedObject var model:AppModel
+    @Environment(\.colorScheme) var colors
     @Environment(\.dynamicTypeSize) var typeSize
+    @ScaledMetric(relativeTo:.subheadline) private var smallMetricSize:CGFloat=12
     var indexLabel:String{
         if model.indexFailed{return L("index_failed")}
         if model.syncing && model.indexFull{return L("index_indexing")}
         if model.syncing && model.indexStatus && !model.indexDone{return L("index_updating")}
+        if model.syncing{return L("index_checking")}
         if !model.fullAccess{return L("limited")}
         return L(model.indexChecked ? "index_complete":"index_unchecked")
     }
@@ -187,10 +209,11 @@ struct SummaryView:View{
             ViewThatFits(in:.horizontal){
                 if !typeSize.isAccessibilitySize{metricRow([0,1,2,3])}
                 VStack(spacing:8){metricRow([0,1]);metricRow([2,3])}
+                VStack(spacing:8){ForEach(0..<4){metricRow([$0])}}
             }
             if model.indexStatus{
                 VStack(spacing:4){
-                    if model.indexDone{ProgressView(value:1);HStack(spacing:4){Image(systemName:"checkmark.circle").foregroundStyle(Color.accentColor).accessibilityHidden(true);Text(L("index_complete"))}}
+                    if model.indexDone{ProgressView(value:1);HStack(spacing:4){Image(systemName:"checkmark.circle").foregroundStyle(Color.interactiveAccent(model.preferences.accent,scheme:colors)).accessibilityHidden(true);Text(L("index_complete"))}}
                     else if model.indexFull&&model.indexedTotal>0{ProgressView(value:Double(model.indexingCount)/Double(model.indexedTotal));Text(String(format:L("index_full_progress"),model.indexingCount,model.indexedTotal))}
                     else{ProgressView();Text(L(model.indexFull ? "index_indexing":"index_updating_progress"))}
                 }.font(.caption).frame(maxWidth:.infinity)
@@ -198,15 +221,19 @@ struct SummaryView:View{
         }
     }
     private func metricRow(_ indices:[Int])->some View{
-        AlignedMetricRow(indices:indices,labels:[indexLabel,L("sorted"),L("in_deletion_queue"),L("sent_to_trash")],actionIndex:2,action:{model.section = .deletionQueue}){index in
+        AlignedMetricRow(indices:indices,labels:[indexLabel,L("sorted"),L("in_deletion_queue"),L("sent_to_trash")],actionIndex:2,compact:true,action:{model.openContext(.deletionQueue)}){index in
             if index==0{
-                if model.syncing && model.indexStatus && !model.indexDone{ProgressView()}
-                else{Image(systemName:indexLabel==L("index_complete") ? "checkmark.circle":"clock").font(.title2).foregroundStyle(indexLabel==L("index_complete") ? Color.accentColor:.secondary)}
+                if model.syncing && !model.indexDone{ProgressView().frame(height:24)}
+                else{Image(systemName:indexLabel==L("index_complete") ? "checkmark.circle":"clock").font(.title2).foregroundStyle(indexLabel==L("index_complete") ? Color.interactiveAccent(model.preferences.accent,scheme:colors):.secondary)}
             }else{
                 let trashed=model.lifetime.filter(\.trashed)
                 let bytes=byteText(knownVolume(model.lifetime))
-                let trashSize=trashed.contains{$0.trashBytes==nil} ? String(format:L("partial_size"),bytes):bytes
-                Text(index==1 ? model.lifetime.filter(\.sorted).count.formatted():index==2 ? "\(model.pending.count) / "+queueSize(model.pending):"\(trashed.count) / "+trashSize).font(.subheadline.monospacedDigit()).multilineTextAlignment(.center)
+                let trashSize=knownVolume(model.lifetime) != nil && trashed.contains{$0.trashBytes==nil} ? String(format:L("partial_size"),bytes):bytes
+                let value=index==1 ? model.lifetime.filter(\.sorted).count.formatted():index==2 ? "\(model.pending.count) / "+queueSize(model.pending):"\(trashed.count) / "+trashSize
+                ViewThatFits(in:.horizontal){
+                    Text(value).font(.subheadline.monospacedDigit()).fixedSize(horizontal:true,vertical:false)
+                    Text(value).font(.system(size:smallMetricSize).monospacedDigit()).fixedSize(horizontal:true,vertical:false)
+                }.multilineTextAlignment(.center)
             }
         }
     }
@@ -226,7 +253,7 @@ struct HomeView:View{
                 SummaryView(model:model).padding(.bottom,6)
                 Button{
                     model.start(Catalog(id:"shuffle/"+model.scope.rawValue,titleKey:"shuffle",assets:model.scoped),shuffle:true)
-                }label:{HStack(spacing:8){AppIcon(mark:.shuffle,label:L("shuffle"));Text(L("shuffle"))}.frame(maxWidth:.infinity).padding(6)}.buttonStyle(.bordered)
+                }label:{HStack(spacing:8){if model.preparingCatalogID=="shuffle/"+model.scope.rawValue{ProgressView()}else{AppIcon(mark:.shuffle,label:L("shuffle"))};Text(L("shuffle"))}.frame(maxWidth:.infinity).padding(6)}.buttonStyle(.bordered).disabled(model.busy)
                 HStack{
                     Button{analysis(false)}label:{HStack(spacing:8){AppIcon(mark:.series,label:L("series"));Text(L("series"))}.frame(maxWidth:.infinity)}.buttonStyle(.bordered)
                     Button{analysis(true)}label:{HStack(spacing:8){AppIcon(mark:.duplicates,label:L("duplicates"));Text(L("duplicates"))}.frame(maxWidth:.infinity)}.buttonStyle(.bordered)
@@ -234,26 +261,27 @@ struct HomeView:View{
                 ViewThatFits(in:.horizontal){
                     HStack(spacing:4){ForEach(Scope.allCases,id:\.self){scope in filter(scope)}}
                     LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:4){ForEach(Scope.allCases,id:\.self){scope in filter(scope)}}
-                }
+                }.padding(.top,6)
                 HStack(spacing:6){
                     IconButton(mark:model.preferences.grid ? .list:.grid,label:L(model.preferences.grid ? "list":"grid")){model.update{$0.grid.toggle()}}
                     Menu{ForEach(CatalogMode.allCases,id:\.self){mode in Button(L(mode == .all ? "ungrouped":mode.rawValue)){model.update{$0.mode=mode}}}}label:{menuLabel(L(model.preferences.mode == .all ? "ungrouped":model.preferences.mode.rawValue))}
                     Menu{ForEach(CatalogOrder.allCases,id:\.self){order in Button(L(order.rawValue)){model.update{$0.catalogOrder=order}}}}label:{menuLabel(L(model.preferences.catalogOrder.rawValue))}
                 }
-                if model.preferences.mode == .size && model.scoped.contains(where:{$0.bytes==nil}){VStack(alignment:.leading){Text(L("size_incomplete")).font(.caption).foregroundStyle(.secondary);if model.sizeChecking{HStack{ProgressView(value:Double(model.sizeProgress)/Double(max(1,model.sizeTotal)));Button(L("cancel")){model.cancelSizeCheck()}}}else{Button(L("check_local_sizes")){model.checkNextSizes()}.disabled(!model.scoped.contains{ $0.bytes==nil && model.localAvailability[$0.id] != false })}}}
+                if model.preferences.mode == .size && model.scoped.contains(where:{$0.bytes==nil}){VStack(alignment:.leading){Text(L("size_incomplete")).font(.caption).foregroundStyle(.secondary);if model.sizeChecking{HStack{ProgressView(value:min(1,Double(model.sizeProgress)/Double(max(1,model.sizeTotal))));Button(L("cancel")){model.cancelSizeCheck()}}}else{Button(L("check_local_sizes")){model.checkNextSizes()}.disabled(!model.scoped.contains{ $0.bytes==nil && model.localAvailability[$0.id] != false })}}}
                     let catalogs=model.catalogs
                     if catalogs.isEmpty && !model.syncing{Text(L("no_media")).padding(.vertical)}
                     let visible=catalogs.filter{!model.preferences.hideCompleted || !$0.complete}
-                    catalogGrid(visible.filter{!$0.complete})
+                    let incomplete=visible.filter{!$0.complete}
+                    if !incomplete.isEmpty{catalogGrid(incomplete).padding(.top,6)}
                     if visible.contains(where:{ $0.complete }){
-                        Text(L("completed")).font(.headline).frame(maxWidth:.infinity,alignment:.leading).padding(.top,8)
+                        Text(L("completed")).font(.headline).frame(maxWidth:.infinity,alignment:.leading).padding(.top,incomplete.isEmpty ? 6:8)
                         catalogGrid(visible.filter(\.complete))
                     }
             }
             }
             .alert(L("scope_disabled"),isPresented:Binding(get:{scopePrompt != nil},set:{if !$0{scopePrompt=nil}})){
                 Button(L("enable_scope")){
-                    if let s=scopePrompt{model.update{p in switch s{case .all:break;case .screenshots:p.eligibility.screenshots=true;case .videos:p.eligibility.videos=true;case .screenRecordings:p.eligibility.videos=true;p.eligibility.recordings=true}};model.scope=s}
+                    if let s=scopePrompt{model.update{p in switch s{case .all:break;case .screenshots:p.eligibility.screenshots=true;case .videos:p.eligibility.videos=true;case .screenRecordings:p.eligibility.videos=true;p.eligibility.recordings=true}};model.selectScope(s)}
                     scopePrompt=nil
                 };Button(L("cancel"),role:.cancel){scopePrompt=nil}
             }
@@ -264,24 +292,24 @@ struct HomeView:View{
         Button{
             let e=model.preferences.eligibility
             let excluded=scope == .videos && !e.videos || scope == .screenshots && !e.screenshots || scope == .screenRecordings && (!e.videos || !e.recordings)
-            if excluded{scopePrompt=scope}else{model.scope=scope;try? model.updateBatches()}
+            if excluded{scopePrompt=scope}else{model.selectScope(scope)}
         }label:{
             VStack(spacing:3){
                 Image(systemName:scope == .all ? "photo.on.rectangle":scope == .screenshots ? "viewfinder":scope == .screenRecordings ? "play.rectangle":"video").font(.title3)
-                Text(scope.label).font(.caption2).multilineTextAlignment(.center)
+                Text(scope == .screenRecordings ? L("screencasts_home"):scope.label).font(.caption2).lineLimit(1).fixedSize(horizontal:true,vertical:false).multilineTextAlignment(.center)
             }.frame(maxWidth:.infinity,minHeight:52).padding(5).background(.primary.opacity(scope==model.scope ? 0.13:0.05),in:RoundedRectangle(cornerRadius:9))
         }.buttonStyle(.plain).foregroundStyle(scope==model.scope ? Color.accentColor:.secondary).accessibilityAddTraits(scope==model.scope ? .isSelected:[])
     }
-    private func catalogAction(_ catalog:Catalog){if catalog.complete{model.reviewSorted=catalog}else{model.start(catalog)}}
+    private func catalogAction(_ catalog:Catalog){if catalog.complete{model.openSorted(catalog)}else{model.start(catalog)}}
     private func preview(_ catalog:Catalog)->some View{
-        Group{if let id=catalog.assets.first?.id{PhotoThumbnail(id:id,library:model.photos)}else{AppIcon(mark:.empty,label:L("preview")).frame(maxWidth:.infinity,maxHeight:.infinity)}}
+        Group{if let id=catalog.assets.first?.id{PhotoThumbnail(id:id,library:model.photos,revision:model.indexedRow(id)?.revised,indexGeneration:model.indexedRow(id)?.indexGeneration ?? 0)}else{AppIcon(mark:.empty,label:L("preview")).frame(maxWidth:.infinity,maxHeight:.infinity)}}
     }
     private func counts(_ catalog:Catalog)->some View{
-        HStack(spacing:4){Text(title(catalog)).font(.subheadline.weight(.semibold));Spacer(minLength:0);Text(countText(catalog.assets.count-catalog.unsorted,catalog.assets.count)).font(.caption.monospacedDigit())}
+        HStack(spacing:4){Text(catalogTitle(catalog)).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail);Spacer(minLength:0);Text(countText(catalog.assets.count-catalog.unsorted,catalog.assets.count)).font(.caption.monospacedDigit()).fixedSize(horizontal:true,vertical:false)}
     }
     @ViewBuilder private func status(_ catalog:Catalog)->some View{
-        if catalog.complete{Image(systemName:"checkmark.circle").foregroundStyle(Color(rgb:0x26B96A)).accessibilityLabel(L("completed"))}
-        else if catalog.unsorted<catalog.assets.count{IconButton(mark:.history,label:L("review_sorted")){model.reviewSorted=catalog}}
+        if catalog.complete{Image(systemName:"checkmark.circle").foregroundStyle(Color.interactiveAccent(model.preferences.accent,scheme:colors)).frame(width:44,height:44).accessibilityLabel(L("completed"))}
+        else if catalog.unsorted<catalog.assets.count{IconButton(mark:.history,label:L("review_sorted")){model.openSorted(catalog)}.accessibilityIdentifier("catalog.history."+catalog.id)}
     }
     private func progress(_ catalog:Catalog)->some View{
         ProgressView(value:catalog.assets.isEmpty ? 0:1-Double(catalog.unsorted)/Double(catalog.assets.count))
@@ -292,29 +320,34 @@ struct HomeView:View{
                 Group{
                     if model.preferences.grid{
                         VStack(alignment:.leading,spacing:4){
-                            Button{catalogAction(catalog)}label:{VStack(spacing:4){preview(catalog).frame(height:100).clipShape(RoundedRectangle(cornerRadius:8));counts(catalog)}}.buttonStyle(.plain)
-                            HStack{Button{catalogAction(catalog)}label:{progress(catalog)}.buttonStyle(.plain);status(catalog)}
+                            Button{catalogAction(catalog)}label:{preview(catalog).frame(height:100).clipped().clipShape(RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(.plain)
+                            HStack(spacing:4){
+                                Button{catalogAction(catalog)}label:{VStack(spacing:4){counts(catalog);progress(catalog)}.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}.buttonStyle(.plain).accessibilityIdentifier("catalog.open."+catalog.id)
+                                status(catalog)
+                            }.frame(minHeight:44)
                         }
                     }else{
                         HStack(spacing:8){
                             Button{catalogAction(catalog)}label:{
-                                HStack(spacing:8){preview(catalog).frame(width:44,height:44).clipShape(RoundedRectangle(cornerRadius:8));VStack(spacing:4){counts(catalog);progress(catalog)}}
-                            }.buttonStyle(.plain)
+                                HStack(spacing:8){preview(catalog).frame(width:44,height:44).clipShape(RoundedRectangle(cornerRadius:8));VStack(spacing:4){counts(catalog);progress(catalog)}}.contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityIdentifier("catalog.open."+catalog.id)
                             status(catalog)
                             Button{catalogAction(catalog)}label:{Image(systemName:"chevron.right").frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel(L("review"))
                         }
                     }
                 }.padding(8).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+                    .overlay{if model.preparingCatalogID==catalog.id{ProgressView().padding(10).background(.regularMaterial,in:RoundedRectangle(cornerRadius:10)).allowsHitTesting(false)}}
+                    .disabled(model.busy)
             }
         }
     }
-    func title(_ c:Catalog)->String{
-        switch c.titleKey{
-        case "month":return c.date?.formatted(.dateTime.month(.wide).year()) ?? L("unknown_date")
-        case "top":return String(format:L("top"),c.number ?? 0)
-        case "batch":return String(format:L("batch_number"),c.number ?? 0)
-        default:return L(c.titleKey)
-        }
+} 
+func catalogTitle(_ c:Catalog)->String{
+    switch c.titleKey{
+    case "month":return c.date?.formatted(.dateTime.month(.wide).year()) ?? L("unknown_date")
+    case "top":return String(format:L("top"),c.number ?? 0)
+    case "batch":return String(format:L("batch_number"),c.number ?? 0)
+    default:return L(c.titleKey)
     }
 }
 private func usefulVideoThumbnail(_ image:UIImage)->Bool{
@@ -339,12 +372,16 @@ private func usefulVideoThumbnail(_ image:UIImage)->Bool{
 struct PhotoThumbnail:View{
     let id:String;let library:PhotoLibrary
     var revision:Int64?=nil
+    var indexGeneration:Int64=0
     @State var image:UIImage?
     @State var request:PHImageRequestID?
     @State private var requestToken=UUID()
     @State private var videoRequest:PHImageRequestID?
     @State private var fallbackStarted=false
     @State private var isVideo=false
+    private var requestIdentity:AssetRevisionIdentity{
+        AssetRevisionIdentity(id:id,revision:revision,indexGeneration:indexGeneration)
+    }
     var body:some View{
         GeometryReader{geo in
             ZStack{
@@ -353,7 +390,7 @@ struct PhotoThumbnail:View{
                 else if isVideo{Image(systemName:"video").font(.title2).foregroundStyle(.secondary).accessibilityLabel(L("preview"))}
                 else{AppIcon(mark:.empty,label:L("preview"))}
             }
-        }.task(id:id+":"+String(revision ?? 0)){
+        }.clipped().contentShape(Rectangle()).allowsHitTesting(false).task(id:requestIdentity){
             requestToken=UUID();let token=requestToken
             if let request{library.imageManager.cancelImageRequest(request)}
             if let videoRequest{library.imageManager.cancelImageRequest(videoRequest)}
@@ -374,84 +411,149 @@ struct PhotoThumbnail:View{
 }
 struct Viewer:View{
     @ObservedObject var model:AppModel
-    @GestureState var translation:CGSize = .zero
-    @State var albumPicker=false
-    @State var mediaZoom:CGFloat=1
+    @State private var albumIdentity:CardIdentity?
+    @State private var albumPicker=false
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     var body:some View{
-        VStack(spacing:6){
-            HStack{
-                IconButton(mark:.back,label:L("back")){model.exit()}
-                Spacer()
+        VStack(spacing:0){
+            HStack(alignment:.center){
+                IconButton(mark:.back,label:L("back")){model.exit()}.disabled(model.busy)
+                Spacer(minLength:0)
                 if model.preferences.progress,let catalog=model.active{
                     let progress=model.viewerProgress(catalog)
-                    let total=progress.total
-                    let processed=progress.processed
-                    VStack(spacing:3){ProgressView(value:total==0 ? 0:Double(processed)/Double(total));Text(countText(processed,total)).font(.caption.monospacedDigit())}.frame(maxWidth:200)
+                    VStack(spacing:2){
+                        Text(countText(progress.processed,progress.total)).font(.caption.monospacedDigit())
+                        ProgressView(value:progress.total==0 ? 0:Double(progress.processed)/Double(progress.total))
+                    }.frame(maxWidth:200).frame(minHeight:44,alignment:.bottom)
                 }
-                Spacer()
+                Spacer(minLength:0)
                 IconButton(mark:.undo,label:L("undo")){model.undo()}.disabled(!model.canUndo)
-            }
-            if model.shufflePaused && model.current != nil{Spacer();Text(L("session_limit"));Button(L("continue_label")){model.restartShuffleLimit()}.buttonStyle(.borderedProminent);Button(L("back")){model.exit()};Spacer()}
-            else if let row=model.current{
-                if model.preferences.creationDate || model.preferences.fileSize || model.preferences.availability{ViewThatFits(in:.horizontal){
-                    HStack{metadata(row)}
-                    VStack(spacing:2){metadata(row)}
-                }.font(.caption)}
-                if model.preferences.filename{Text(row.name.isEmpty ? L("unknown_filename"):row.name).font(.caption).lineLimit(2)}
+            }.frame(maxWidth:.infinity)
+            if model.shufflePaused && model.current != nil{Spacer();Text(L("session_limit"));Button(L("continue_label")){model.restartShuffleLimit()}.buttonStyle(.borderedProminent);Button(L("back")){model.exit()}.disabled(model.busy);Spacer()}
+            else if let row=model.current,let identity=model.cardIdentity{
+                if model.preferences.creationDate || model.preferences.fileSize || model.preferences.availability || model.preferences.filename{
+                    VStack(spacing:2){
+                        if model.preferences.creationDate || model.preferences.fileSize || model.preferences.availability{
+                            ViewThatFits(in:.horizontal){
+                                HStack{metadata(row)}
+                                VStack(spacing:2){metadata(row)}
+                            }.font(.caption)
+                        }
+                        if model.preferences.filename{Text(row.name.isEmpty ? L("unknown_filename"):row.name).font(.caption).lineLimit(2)}
+                    }.padding(.top,model.preferences.progress ? 8:0).padding(.bottom,16)
+                }else if model.preferences.progress{Color.clear.frame(height:16)}
                 GeometryReader{geo in
                     ZStack{
-                        FullPhoto(row:row,model:model,end:{if model.preferences.autoAdvance{model.action(.skip)}},zoomChanged:{mediaZoom=$0})
-                            .id(row.id+":"+String(row.revised ?? 0))
-                            .task(id:row.id+":"+String(row.revised ?? 0)){await model.resolveSize(row)}
-                            .offset(translation)
-                            .rotationEffect(.degrees(reduceMotion ? 0:translation.width/45))
-                             .gesture(DragGesture(minimumDistance:16).updating($translation){value,state,_ in if mediaZoom<=1{state=value.translation}}.onEnded{value in
-                                let horizontal=abs(value.translation.width)>=abs(value.translation.height)
-                                let threshold=(horizontal ? geo.size.width:geo.size.height)*(model.preferences.sensitivity == .easy ? 0.13:model.preferences.sensitivity == .strict ? 0.33:0.22)
-                                if mediaZoom<=1 && max(abs(value.translation.width),abs(value.translation.height))>=threshold{perform(mapped(value.translation))}
-                            })
-                            .accessibilityAction(named:Text(L("keep"))){perform(.keep)}
-                            .accessibilityAction(named:Text(L("trash"))){perform(.trash)}
-                            .accessibilityAction(named:Text(L("album"))){perform(.album)}
-                            .accessibilityAction(named:Text(L("favorite"))){perform(.favorite)}
-                            .accessibilityAction(named:Text(L("skip"))){perform(.skip)}
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                }
+                        SortingCard(row:row,identity:identity,model:model,extent:geo.size,perform:{action in perform(action,identity:identity)})
+                            .id(identity)
+                            .transition(.asymmetric(insertion:.opacity,removal:.opacity))
+                    }.animation(reduceMotion ? nil:.easeOut(duration:0.18),value:identity.id)
+                }.clipped()
                 if model.preferences.quickAlbums{ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(model.albums.filter{model.albumPreferences[$0.id] != nil}.sorted{a,b in
                     let x=model.albumPreferences[a.id],y=model.albumPreferences[b.id]
                     if (x?.pinned ?? false) != (y?.pinned ?? false){return x?.pinned ?? false}
                     return model.preferences.albumOrder == .recent ? (x?.used ?? 0)>(y?.used ?? 0):a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
-                }.prefix(6)){album in Button(album.title){model.chooseAlbums([album.id])}.buttonStyle(.bordered)}}}.task(id:row.id){model.albums=model.photos.albums()}}
-                if model.preferences.actionButtons{HStack{ForEach(SortAction.allCases.filter{$0 != .none},id:\.self){action in Button{perform(action)}label:{AppIcon(mark:action.icon,label:action.label,color:action.tint).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.plain)}}}
+                }.prefix(6)){album in Button(album.title){model.chooseAlbums([album.id],expected:identity)}.buttonStyle(.bordered).disabled(model.busy)}}}.task(id:identity.session){let library=model.photos;model.albums=await Task.detached(priority:.utility){library.albums()}.value}}
+                if model.preferences.actionButtons{HStack{ForEach(SortAction.allCases.filter{$0 != .none},id:\.self){action in Button{perform(action,identity:identity)}label:{AppIcon(mark:action.icon,label:action.label,color:action.tint).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.plain).disabled(model.busy)}}}
             }else{
                 Spacer()
                 let skipped=model.skipped.filter{id in model.rows.contains{$0.id==id && $0.decision==Decision.unsorted.rawValue}}.count
                 if skipped>0{Text(String(format:L("skipped_remaining"),skipped));Button(L("review_skipped")){model.reviewSkipped()}}
-                else{Text(L("finished"));if !model.pending.isEmpty{Button(L("review")){model.exit();model.section = .deletionQueue}}}
-                Button(L("back")){model.exit()}
+                else{Text(L("finished"));if !model.pending.isEmpty{Button(L("review")){model.openContext(.deletionQueue)}}}
+                Button(L("back")){model.exit()}.disabled(model.busy)
                 Spacer()
             }
         }.padding(12)
         .frame(maxWidth:.infinity,maxHeight:.infinity)
-        .overlay(alignment:.center){if model.current != nil && !model.shufflePaused && abs(translation.width)+abs(translation.height)>18{SwipeFeedback(action:mapped(translation),showLabel:model.preferences.swipeActionLabels).allowsHitTesting(false)}}
-        .onChange(of:model.current?.id){id in mediaZoom=1;if id==nil{model.completeCatalog()}}
+        .onAppear{model.prefetchNext()}
+        .onChange(of:model.current?.id){id in model.prefetchNext();if id==nil{model.completeCatalog()}}
+        .onDisappear{model.stopPrefetch()}
         .onChange(of:model.scanComplete){done in if done&&model.current==nil{model.completeCatalog()}}
-        .sheet(isPresented:$albumPicker){AlbumPicker(model:model){ids in albumPicker=false;model.chooseAlbums(ids)}}
+        .sheet(isPresented:$albumPicker,onDismiss:{albumIdentity=nil}){
+            AlbumPicker(model:model){ids in
+                let captured=albumIdentity;albumPicker=false
+                if let captured{model.chooseAlbums(ids,expected:captured)}
+            }
+        }
     }
     @ViewBuilder private func metadata(_ row:AssetRow)->some View{
         if model.preferences.creationDate{Text(row.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date"))}
         if model.preferences.fileSize{Text(byteText(row.bytes))}
         if model.preferences.availability{Text(L(model.localAvailability[row.id].map{$0 ? "local_available":"cloud_available"} ?? "availability_unknown"))}
     }
-    func mapped(_ move:CGSize)->SortAction{
-        let d:Direction=abs(move.width)>=abs(move.height) ? (move.width>0 ? .right:.left):(move.height>0 ? .down:.up)
-        return model.preferences.bindings[d] ?? .none
+    private func perform(_ action:SortAction,identity:CardIdentity){
+        guard !model.shufflePaused,!model.busy,model.matches(identity) else{return}
+        if action == .album{
+            albumIdentity=identity;albumPicker=true
+            let library=model.photos
+            Task{let albums=await Task.detached(priority:.utility){library.albums()}.value;if albumIdentity==identity && model.matches(identity){model.albums=albums}}
+        }
+        else{model.action(action,expected:identity)}
     }
-    func perform(_ action:SortAction){
-        if model.shufflePaused||model.busy{return}
-        if action == .album{model.albums=model.photos.albums();albumPicker=true}else{model.action(action)}
+}
+// Only the media surface gets the sorting recognizer. Playback controls and the zoomed
+// image's pan recognizer do not share that recognizer or the transient card state.
+struct SortingGesture:ViewModifier{
+    let enabled:Bool
+    let changed:(CGSize)->Void
+    let ended:(CGSize)->Void
+    let cancelled:()->Void
+    @GestureState private var active=false
+    func body(content:Content)->some View{
+        content.contentShape(Rectangle()).gesture(
+            DragGesture(minimumDistance:5,coordinateSpace:.global).updating($active){_,state,_ in state=true}.onChanged{changed($0.translation)}.onEnded{ended($0.translation)},
+            including:enabled ? .all:.subviews
+        ).onChange(of:active){value in if !value{cancelled()}}
     }
+}
+struct OptionalSortGesture:ViewModifier{
+    let gesture:SortingGesture?
+    @ViewBuilder func body(content:Content)->some View{
+        if let gesture{content.modifier(gesture)}else{content}
+    }
+}
+struct SortingCard:View{
+    let row:AssetRow
+    let identity:CardIdentity
+    @ObservedObject var model:AppModel
+    let extent:CGSize
+    let perform:(SortAction)->Void
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @State private var translation=CGSize.zero
+    @State private var accepted=false
+    @State private var zoom:CGFloat=1
+    private func mapped(_ move:CGSize)->SortAction{
+        model.preferences.bindings[SwipeRouting.direction(x:Double(move.width),y:Double(move.height))] ?? .none
+    }
+    var body:some View{
+        ZStack{
+            FullPhoto(row:row,model:model,end:{if model.preferences.autoAdvance,model.matches(identity){perform(.skip)}},zoomChanged:{zoom=$0;if $0>1{translation = .zero}},sortGesture:SortingGesture(enabled:zoom<=1 && !accepted && !model.busy,changed:{move in
+                guard !accepted,!model.busy,model.matches(identity),zoom<=1 else{return}
+                translation=move
+            },ended:{move in
+                guard !accepted,!model.busy,model.matches(identity),zoom<=1,SwipeRouting.accepted(x:Double(move.width),y:Double(move.height),width:Double(extent.width),height:Double(extent.height),sensitivity:model.preferences.sensitivity) else{reset();return}
+                let action=mapped(move)
+                guard action != .none else{reset();return}
+                if action == .album || action == .favorite && !model.preferences.favoriteCounts{reset();perform(action);return}
+                accepted=true
+                let horizontal=abs(move.width)>=abs(move.height)
+                let travel=horizontal ? CGSize(width:move.width>0 ? extent.width*1.15:-extent.width*1.15,height:move.height):CGSize(width:move.width,height:move.height>0 ? extent.height*1.15:-extent.height*1.15)
+                withAnimation(reduceMotion ? nil:.easeOut(duration:0.20)){translation=travel}
+                perform(action)
+            },cancelled:{if !accepted{reset()}}))
+            .offset(reduceMotion && accepted ? .zero:translation)
+            .rotationEffect(.degrees(reduceMotion ? 0:Double(translation.width)/45))
+            .accessibilityAction(named:Text(L("keep"))){perform(.keep)}
+            .accessibilityAction(named:Text(L("trash"))){perform(.trash)}
+            .accessibilityAction(named:Text(L("album"))){perform(.album)}
+            .accessibilityAction(named:Text(L("favorite"))){perform(.favorite)}
+            .accessibilityAction(named:Text(L("skip"))){perform(.skip)}
+            if !accepted && abs(translation.width)+abs(translation.height)>18{SwipeFeedback(action:mapped(translation),showLabel:model.preferences.swipeActionLabels).allowsHitTesting(false)}
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        .onChange(of:model.busy){busy in if !busy && model.matches(identity){reset()}}
+        .task{await model.resolveSize(row,checkAvailability:true)}
+    }
+    private func reset(){withAnimation(reduceMotion ? nil:.spring(response:0.25,dampingFraction:0.8)){translation = .zero;accepted=false}}
 }
 final class PlayerLayerView:UIView{
     override class var layerClass:AnyClass{AVPlayerLayer.self}
@@ -465,6 +567,7 @@ struct VideoSurface:UIViewRepresentable{
 struct PlayerControls:View{
     let player:AVPlayer
     @ObservedObject var model:AppModel
+    var sortGesture:SortingGesture?=nil
     @State var visible=false
     @State var playing=false
     @State var position=0.0
@@ -472,7 +575,7 @@ struct PlayerControls:View{
     @State var observer:Any?
     var body:some View{
         ZStack{
-            VideoSurface(player:player).onTapGesture{visible.toggle()}
+            VideoSurface(player:player).modifier(OptionalSortGesture(gesture:sortGesture)).onTapGesture{visible.toggle()}
             VStack{Spacer()
                 HStack{Spacer()
                     if visible||model.preferences.alwaysScrubber{IconButton(mark:playing ? .pause:.play,label:L(playing ? "pause":"play")){if player.timeControlStatus == .playing{player.pause()}else{player.play()}}}
@@ -494,26 +597,39 @@ struct PlayerControls:View{
 struct AnimatedImageSurface:UIViewRepresentable{
     let data:Data
     final class Coordinator{
-        var source:CGImageSource?
-        var timer:Timer?
-        var index=0
+        private let decoder=DispatchQueue(label:"SwipeMyMedia.GIF.decode",qos:.userInitiated)
+        private var source:CGImageSource?
+        private var timer:Timer?
+        private var generation=UUID()
+        private var index=0
         weak var view:UIImageView?
         func start(_ data:Data,view:UIImageView){
-            stop();self.view=view;source=CGImageSourceCreateWithData(data as CFData,nil);index=0;advance()
+            stop();self.view=view;let token=generation
+            decoder.async{[weak self] in
+                let source=CGImageSourceCreateWithData(data as CFData,nil)
+                DispatchQueue.main.async{guard let self,self.generation==token else{return};self.source=source;self.index=0;self.advance()}
+            }
         }
         func advance(){
             guard let source,let view else{return}
-            let count=CGImageSourceGetCount(source);guard count>0 else{return}
-            let opts:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:2000,kCGImageSourceCreateThumbnailWithTransform:true]
-            if let frame=CGImageSourceCreateThumbnailAtIndex(source,index,opts as CFDictionary){view.image=UIImage(cgImage:frame)}
-            guard count>1 else{return}
-            let properties=CGImageSourceCopyPropertiesAtIndex(source,index,nil) as? [CFString:Any]
-            let gif=properties?[kCGImagePropertyGIFDictionary] as? [CFString:Any]
-            let delay=(gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
-            index=(index+1)%count
-            timer=Timer.scheduledTimer(withTimeInterval:max(0.02,delay),repeats:false){[weak self] _ in self?.advance()}
+            let token=generation,frameIndex=index
+            decoder.async{[weak self,weak view] in
+                let count=CGImageSourceGetCount(source);guard count>0 else{return}
+                let opts:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:2000,kCGImageSourceCreateThumbnailWithTransform:true]
+                let frame=CGImageSourceCreateThumbnailAtIndex(source,frameIndex,opts as CFDictionary)
+                let properties=CGImageSourceCopyPropertiesAtIndex(source,frameIndex,nil) as? [CFString:Any]
+                let gif=properties?[kCGImagePropertyGIFDictionary] as? [CFString:Any]
+                let delay=(gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
+                DispatchQueue.main.async{
+                    guard let self,let view,self.generation==token else{return}
+                    if let frame{view.image=UIImage(cgImage:frame)}
+                    guard count>1 else{return}
+                    self.index=(frameIndex+1)%count
+                    self.timer=Timer.scheduledTimer(withTimeInterval:max(0.02,delay),repeats:false){[weak self] _ in self?.advance()}
+                }
+            }
         }
-        func stop(){timer?.invalidate();timer=nil;source=nil}
+        func stop(){generation=UUID();timer?.invalidate();timer=nil;source=nil}
     }
     func makeCoordinator()->Coordinator{Coordinator()}
     func makeUIView(context:Context)->UIImageView{let view=UIImageView();view.contentMode = .scaleAspectFit;context.coordinator.start(data,view:view);return view}
@@ -525,6 +641,7 @@ struct FullPhoto:View{
     @ObservedObject var model:AppModel
     var end:()->Void={}
     var zoomChanged:(CGFloat)->Void={_ in}
+    var sortGesture:SortingGesture?=nil
     @State var image:UIImage?
     @State var request:PHImageRequestID?
     @State var loading:Double=0
@@ -539,50 +656,67 @@ struct FullPhoto:View{
     @State var retry=0
     @State var generation=UUID()
     var video:Bool{row.kind == MediaKind.video.rawValue || row.kind == MediaKind.screenRecording.rawValue}
+    private var isTestMedia:Bool{
+        #if DEBUG
+        return AppModel.uiFixture
+        #else
+        return false
+        #endif
+    }
+    private func explicitlyLoaded(){
+        if retry>0{Task{await model.resolveSize(row,retry:true)}}
+    }
     var body:some View{
         ZStack{
-            if video,let player{PlayerControls(player:player,model:model)}
-            else if let livePhoto{LivePhotoSurface(photo:livePhoto)}
-            else if let gif{AnimatedImageSurface(data:gif)}
+            if isTestMedia{
+                RoundedRectangle(cornerRadius:12).fill(Color.gray.opacity(0.35)).overlay{Text(row.name)}
+                    .modifier(OptionalSortGesture(gesture:sortGesture)).accessibilityElement(children:.combine).accessibilityIdentifier("sorting.asset."+row.id)
+            }else if video,let player{PlayerControls(player:player,model:model,sortGesture:sortGesture)}
+            else if let livePhoto{LivePhotoSurface(photo:livePhoto).modifier(OptionalSortGesture(gesture:sortGesture))}
+            else if let gif{AnimatedImageSurface(data:gif).modifier(OptionalSortGesture(gesture:sortGesture))}
             else if let image{Image(uiImage:image).resizable().scaledToFit()
                 .scaleEffect(zoom).offset(pan)
-                .gesture(MagnificationGesture().onChanged{zoom=max(1,min(4,zoomBase*$0));zoomChanged(zoom);if zoom==1{pan = .zero}}.onEnded{_ in zoomBase=zoom;if zoom==1{panBase = .zero}})
-                .simultaneousGesture(DragGesture().onChanged{if zoom>1{pan=CGSize(width:panBase.width+$0.translation.width,height:panBase.height+$0.translation.height)}}.onEnded{_ in panBase=pan})
+                .modifier(OptionalSortGesture(gesture:sortGesture))
+                .simultaneousGesture(MagnificationGesture().onChanged{zoom=max(1,min(4,zoomBase*$0));zoomChanged(zoom);if zoom==1{pan = .zero}}.onEnded{_ in zoomBase=zoom;if zoom==1{panBase = .zero}})
+                .simultaneousGesture(DragGesture().onChanged{if zoom>1{pan=CGSize(width:panBase.width+$0.translation.width,height:panBase.height+$0.translation.height)}}.onEnded{_ in panBase=pan},including:zoom>1 ? .all:.none)
                 .onTapGesture(count:2){zoom=zoom>1 ? 1:2;zoomBase=zoom;zoomChanged(zoom);if zoom==1{pan = .zero;panBase = .zero}}}
-            else if unavailable{VStack{Text(L("error_access"));Button(L("retry")){retry+=1}}}
+            else if unavailable{VStack{Text(L("error_access"));Button(L("load_media")){retry+=1}}}
             else{ProgressView(value:loading)}
+        }.overlay(alignment:.bottom){
+            if unavailable && image != nil{Button(L("load_media")){retry+=1}.buttonStyle(.borderedProminent).padding(8)}
         }.task(id:retry){
+            guard !isTestMedia else{return}
             if let request{model.photos.imageManager.cancelImageRequest(request)}
             player?.pause();player=nil;image=nil;gif=nil;livePhoto=nil;unavailable=false;loading=0
             let token=UUID();generation=token
             guard let asset=model.photos.asset(row.id)else{unavailable=true;return}
             if video{
-                let options=PHVideoRequestOptions();options.isNetworkAccessAllowed=true
+                let options=PHVideoRequestOptions();options.isNetworkAccessAllowed=retry>0
                 options.progressHandler={value,_,_,_ in DispatchQueue.main.async{if generation==token{loading=value}}}
                 request=model.photos.imageManager.requestPlayerItem(forVideo:asset,options:options){item,_ in
                     DispatchQueue.main.async{
                         guard generation==token else{return}
                         guard let item else{unavailable=true;return}
-                        let p=AVPlayer(playerItem:item);p.isMuted = !model.sessionAudio;player=p
+                        let p=AVPlayer(playerItem:item);p.isMuted = !model.sessionAudio;player=p;explicitlyLoaded()
                         if model.preferences.autoplay{p.play()}
                     }
                 }
             }else if asset.mediaSubtypes.contains(.photoLive){
-                let options=PHLivePhotoRequestOptions();options.isNetworkAccessAllowed=true;options.deliveryMode = .highQualityFormat
+                let options=PHLivePhotoRequestOptions();options.isNetworkAccessAllowed=retry>0;options.deliveryMode = .highQualityFormat
                 options.progressHandler={value,_,_,_ in DispatchQueue.main.async{if generation==token{loading=value}}}
                 request=model.photos.imageManager.requestLivePhoto(for:asset,targetSize:CGSize(width:2000,height:2000),contentMode:.aspectFit,options:options){photo,info in
-                    DispatchQueue.main.async{guard generation==token else{return};if let photo{livePhoto=photo}else if info?[PHImageResultIsDegradedKey] as? Bool != true{unavailable=true}}
+                    DispatchQueue.main.async{guard generation==token else{return};if let photo{livePhoto=photo;explicitlyLoaded()}else if info?[PHImageResultIsDegradedKey] as? Bool != true{unavailable=true}}
                 }
             }else if row.name.lowercased().hasSuffix(".gif"){
-                let options=PHImageRequestOptions();options.isNetworkAccessAllowed=true;options.version = .original;options.deliveryMode = .highQualityFormat
+                let options=PHImageRequestOptions();options.isNetworkAccessAllowed=retry>0;options.version = .original;options.deliveryMode = .highQualityFormat
                 options.progressHandler={value,_,_,_ in DispatchQueue.main.async{if generation==token{loading=value}}}
                 request=model.photos.imageManager.requestImageDataAndOrientation(for:asset,options:options){data,_,_,_ in
-                    DispatchQueue.main.async{guard generation==token else{return};if let data{gif=data}else{unavailable=true}}
+                    DispatchQueue.main.async{guard generation==token else{return};if let data{gif=data;explicitlyLoaded()}else{unavailable=true}}
                 }
             }else{
-                request=model.photos.image(id:row.id,target:CGSize(width:2000,height:2000),network:true,progress:{if generation==token{loading=$0}}){image,degraded,error in
+                request=model.photos.image(id:row.id,target:CGSize(width:2000,height:2000),network:retry>0,progress:{if generation==token{loading=$0}}){image,degraded,error in
                     guard generation==token else{return}
-                    if let image{self.image=image};if (error != nil || image==nil) && !degraded{unavailable=true}
+                    if let image{self.image=image;if !degraded{explicitlyLoaded()}};if (error != nil || image==nil) && !degraded{unavailable=true}
                 }
             }
         }.onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)){note in
@@ -626,29 +760,43 @@ struct AlbumPicker:View{
 struct SortedReview:View{
     @ObservedObject var model:AppModel
     let catalog:Catalog
-    @State var reset:Set<String>?
-    @State var preview:AssetRow?
-    var body:some View {
-        VStack {
-            HStack{IconButton(mark:.back,label:L("back")){model.reviewSorted=nil};Text(L("sorted"));Spacer();Button(L("reset_sorting")){reset=Set(catalog.assets.map(\.id))}}
-            GutterScrollView{LazyVGrid(columns:[GridItem(.adaptive(minimum:130))]){
-                ForEach(model.rows.filter{row in catalog.assets.contains{$0.id==row.id}&&row.decision != Decision.unsorted.rawValue}){row in
-                    VStack{PhotoThumbnail(id:row.id,library:model.photos,revision:row.revised).frame(height:100).onTapGesture{preview=row};Button(L("reset_item")){reset=[row.id]}}
-                }
-            }}.padding(.horizontal,-16)
-        }.padding(.horizontal,16).padding(.vertical,8)
-        .alert(L("sorting_reset_prompt"),isPresented:Binding(get:{reset != nil},set:{if !$0{reset=nil}})){
-            Button(L("reset"),role:.destructive){if let reset{model.resetSorting(reset)};reset=nil}
-            Button(L("cancel"),role:.cancel){reset=nil}
-        }
-        .fullScreenCover(item:$preview){row in FullscreenPreview(row:row,model:model)}
-    }
+    var body:some View{MediaReview(model:model,catalog:catalog).id(catalog.id)}
 }
 struct FullscreenPreview:View{
     let row:AssetRow
     @ObservedObject var model:AppModel
     @Environment(\.dismiss) var dismiss
-    var body:some View{VStack{HStack{IconButton(mark:.back,label:L("back")){dismiss()};Spacer()};FullPhoto(row:row,model:model)}.padding(10)}
+    private var actual:AssetRow?{
+        guard model.access,let current=model.indexedRow(row.id),current.present,!current.confirmedTrash else{return nil}
+        return current
+    }
+    var body:some View{
+        VStack{
+            header
+            if let actual{media(actual)}
+            else{Text(L("error_access"));Spacer()}
+        }.padding(10)
+    }
+    private var header:some View{
+        let name=actual?.name ?? row.name
+        return HStack{
+            IconButton(mark:.back,label:L("back")){dismiss()}
+            Spacer()
+            Text(name.isEmpty ? L("unknown_filename"):name)
+                .font(.caption).lineLimit(1).accessibilityIdentifier("preview.asset."+row.id)
+            Spacer()
+        }
+    }
+    @ViewBuilder private func media(_ actual:AssetRow)->some View{
+        if model.preferences.creationDate{
+            let date=actual.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date")
+            Text(date).font(.caption)
+        }
+        if model.preferences.fileSize{Text(byteText(actual.bytes)).font(.caption)}
+        FullPhoto(row:actual,model:model)
+            .id(AssetRevisionIdentity(actual))
+            .task(id:AssetRevisionIdentity(actual)){await model.resolveSize(actual)}
+    }
 }
 func queueSize(_ rows:[AssetRow])->String{
     let known=rows.compactMap(\.bytes)
@@ -665,35 +813,117 @@ struct ReviewCard:View{
     var recommended:Bool?=nil
     var returnAction:(()->Void)?=nil
     var selectable=true
-    var body:some View{
-        VStack(spacing:4){
-            Button(action:preview){
-                PhotoThumbnail(id:row.id,library:model.photos,revision:row.revised).aspectRatio(1.4,contentMode:.fit)
-                    .overlay(alignment:.bottomTrailing){
-                        if row.kind==MediaKind.video.rawValue || row.kind==MediaKind.screenRecording.rawValue{
-                            HStack(spacing:4){Image(systemName:"play.fill");if let seconds=model.photos.asset(row.id)?.duration,seconds.isFinite,seconds>0{Text(String(format:"%d:%02d",Int(seconds)/60,Int(seconds)%60)).font(.caption2.monospacedDigit())}}.foregroundStyle(.white).padding(7).background(.black.opacity(0.65),in:Capsule()).padding(6)
-                        }
-                    }.clipShape(RoundedRectangle(cornerRadius:8))
-            }.buttonStyle(.plain).disabled(!row.present)
-            Text(row.name.isEmpty ? L("unknown_filename"):row.name).font(.caption).multilineTextAlignment(.center).frame(maxWidth:.infinity)
-            if let recommended{
-                HStack(spacing:4){if recommended{Image(systemName:"bookmark")};Text(L(recommended ? "suggested_keep":"extra_copy"))}
-                    .font(.caption2).multilineTextAlignment(.center).frame(maxWidth:.infinity,minHeight:36).background(.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
-            }
+    var mode:ReviewMode = .detailed
+    private var name:String{row.name.isEmpty ? L("unknown_filename"):row.name}
+    private var date:String{row.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date")}
+    private var isVideo:Bool{row.kind==MediaKind.video.rawValue || row.kind==MediaKind.screenRecording.rawValue}
+    private var durationLabel:String?{
+        guard let seconds=row.duration,seconds.isFinite,seconds>0,seconds<Double(Int.max) else{return nil}
+        let whole=Int(seconds)
+        return String(format:"%d:%02d",whole/60,whole%60)
+    }
+    @ViewBuilder private var videoOverlay:some View{
+        if isVideo{
             HStack(spacing:4){
-                if let returnAction{IconButton(mark:.undo,label:L("mark_unsorted"),action:returnAction).disabled(model.busy)}
-                let date=row.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date")
-                ViewThatFits(in:.horizontal){
-                    HStack(spacing:4){chip(byteText(row.bytes));chip(date)}
-                    VStack(spacing:2){chip(byteText(row.bytes));chip(date)}
-                }.frame(maxWidth:.infinity,alignment:returnAction==nil ? .leading:.center)
-                Button(action:toggle){
-                    Image(systemName:selected ? "checkmark.square.fill":"square").font(.title3).foregroundStyle(selected ? Color.accentColor:.secondary).frame(width:44,height:44)
-                }.buttonStyle(.plain).accessibilityLabel(L("mark_selected")).accessibilityAddTraits(selected ? .isSelected:[]).disabled(model.busy || !selectable)
-            }
-            if !row.present{Text(L("limited")).font(.caption2)}
-        }.padding(8).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:12))
-            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected ? Color.accentColor:.clear,lineWidth:2))
+                Image(systemName:"play.fill")
+                if let durationLabel{Text(durationLabel).font(.caption2.monospacedDigit())}
+            }.foregroundStyle(Color.white)
+                .padding(5).background(Color.black.opacity(0.65),in:Capsule()).padding(4)
+        }
+    }
+    private var previewButton:some View{
+        Button(action:preview){
+            PhotoThumbnail(id:row.id,library:model.photos,revision:row.revised,indexGeneration:row.indexGeneration)
+                .overlay(alignment:.bottomTrailing){videoOverlay}
+                .clipped().clipShape(RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!row.present).accessibilityLabel(L("preview")+" "+name).accessibilityIdentifier("review.preview."+row.id)
+    }
+    private var filename:some View{
+        Text(name).font(.caption).lineLimit(mode == .detailed ? nil:1).truncationMode(.middle).accessibilityLabel(name)
+    }
+    private var compactMetadata:some View{
+        let label=byteText(row.bytes)+" · "+date
+        return ViewThatFits(in:.horizontal){
+            Text(label).font(.caption2).fixedSize(horizontal:true,vertical:false)
+            Text(label).font(.caption2).fixedSize(horizontal:false,vertical:true)
+        }.foregroundStyle(.secondary)
+    }
+    @ViewBuilder private var resetButton:some View{
+        if let returnAction{IconButton(mark:.undo,label:L("mark_unsorted"),action:returnAction).disabled(model.busy).accessibilityIdentifier("review.return."+row.id)}
+    }
+    private var checkbox:some View{
+        Button(action:toggle){
+            Image(systemName:selected ? "checkmark.square.fill":"square").font(.title3).foregroundStyle(selected ? Color.accentColor:Color.secondary).frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(L("mark_selected")+" "+name).accessibilityIdentifier("review.select."+row.id).accessibilityAddTraits(selected ? .isSelected:[]).disabled(model.busy || !selectable)
+    }
+    @ViewBuilder private var limitedNotice:some View{
+        if !row.present{Text(L("limited")).font(.caption2)}
+    }
+    @ViewBuilder private var recommendationBadge:some View{
+        if let recommended{
+            HStack(spacing:4){
+                if recommended{Image(systemName:"bookmark")}
+                Text(L(recommended ? "suggested_keep":"extra_copy"))
+            }.font(.caption2).multilineTextAlignment(.center)
+                .frame(maxWidth:.infinity,minHeight:36)
+                .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
+        }
+    }
+    private var detailMetadata:some View{
+        let sizeLabel=byteText(row.bytes)
+        let dateLabel=date
+        let alignment:Alignment=returnAction==nil ? .leading:.center
+        return ViewThatFits(in:.horizontal){
+            HStack(spacing:4){chip(sizeLabel);chip(dateLabel)}
+            VStack(spacing:2){chip(sizeLabel);chip(dateLabel)}
+        }.frame(maxWidth:.infinity,alignment:alignment)
+    }
+    private var detailedControls:some View{
+        HStack(spacing:4){
+            resetButton
+            detailMetadata
+            checkbox
+        }.padding(.bottom,-8)
+    }
+    private var gridControls:some View{
+        HStack{resetButton;Spacer();checkbox}
+    }
+    private var listContent:some View{
+        HStack(spacing:6){
+            previewButton.frame(width:60,height:60).contentShape(Rectangle())
+            VStack(alignment:.leading,spacing:2){
+                filename
+                compactMetadata
+                limitedNotice
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            resetButton
+            checkbox
+        }
+    }
+    private var tileContent:some View{
+        VStack(spacing:4){
+            previewButton.aspectRatio(1.4,contentMode:.fit).contentShape(Rectangle())
+            filename.frame(maxWidth:.infinity)
+            recommendationBadge
+            if mode == .grid{
+                compactMetadata
+                gridControls
+            }else{detailedControls}
+            limitedNotice
+        }
+    }
+    @ViewBuilder private var cardContent:some View{
+        if mode == .list{listContent}
+        else{tileContent}
+    }
+    // Keep independently type-checked view-builder expressions for the shared
+    // review layouts; no type erasure or expanded compiler timeout is needed.
+    var body:some View{
+        cardContent
+            .padding(8)
+            .background(Color.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected ? Color.accentColor:Color.clear,lineWidth:2).allowsHitTesting(false))
+            .task(id:AssetRevisionIdentity(row)){await model.resolveSize(row)}
     }
     private func chip(_ value:String)->some View{Text(value).font(.caption2).multilineTextAlignment(.center).padding(4).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:6))}
 }
@@ -701,75 +931,162 @@ struct SelectionFooter:View{
     let rows:[AssetRow]
     let clear:()->Void
     var body:some View{
-        HStack{Text(String(format:L("selected_summary"),rows.count,queueSize(rows))).font(.caption);Spacer();Button(L("clear_selection"),action:clear).disabled(rows.isEmpty).frame(minHeight:44)}
+        HStack{
+            Text(String(format:L("selected_summary"),rows.count,queueSize(rows))).font(.caption).accessibilityIdentifier("review.selection.summary")
+            Spacer()
+            Button(L("clear_selection"),action:clear).disabled(rows.isEmpty).frame(minHeight:44)
+        }
     }
 }
 struct TrashView:View{
     @ObservedObject var model:AppModel
-    @State var selected=Set<String>()
-    @State var returning:Set<String>?
-    @State var individual=false
-    @State var optOut=false
-    @State var preview:AssetRow?
-    @State var selectedPeriod:String?
-    var groups:[(String,[AssetRow])]{
-        let grouped=Dictionary(grouping:model.pending){row in row.created.map{Date(timeIntervalSince1970:Double($0)/1000).formatted(.dateTime.year().month(.wide))} ?? L("unknown_date")}
+    var body:some View{MediaReview(model:model,catalog:nil)}
+}
+struct MediaReview:View{
+    @ObservedObject var model:AppModel
+    let catalog:Catalog?
+    @Environment(\.dynamicTypeSize) var typeSize
+    @ScaledMetric(relativeTo:.headline) private var monthHeadingSize:CGFloat=18
+    @State private var selected=Set<String>()
+    @State private var prompt:ReviewPrompt?
+    @State private var preview:AssetRow?
+    @State private var selectedPeriod:String?
+    struct ReviewPrompt{
+        enum Kind{case individual,selected,all}
+        let kind:Kind
+        let rows:[AssetRow]
+        let hidden:Int
+    }
+    private var mode:ReviewMode{catalog==nil ? model.preferences.queueMode:model.preferences.sortedMode}
+    private var catalogRows:[AssetRow]{
+        guard let catalog else{return model.pending}
+        let ids=Set(catalog.assets.map(\.id))
+        return model.rows.filter{ids.contains($0.id) && $0.present && !$0.confirmedTrash}
+    }
+    private var rows:[AssetRow]{catalog==nil ? catalogRows:catalogRows.filter{$0.decision != Decision.unsorted.rawValue}}
+    private var grouped:Bool{catalog?.isMonth != true}
+    private var groups:[(String,[AssetRow])]{
+        if !grouped{return [("",rows)]}
+        let grouped=Dictionary(grouping:rows){row in row.created.map{Date(timeIntervalSince1970:Double($0)/1000).formatted(.dateTime.year().month(.wide))} ?? L("unknown_date")}
         return grouped.sorted{a,b in (a.value.compactMap(\.created).max() ?? Int64.min)>(b.value.compactMap(\.created).max() ?? Int64.min)}
     }
-    var visible:[(String,[AssetRow])]{groups.filter{selectedPeriod==nil||$0.0==selectedPeriod}}
-    var visibleIDs:Set<String>{Set(visible.flatMap{$0.1.map(\.id)})}
-    var selection:[AssetRow]{model.pending.filter{selected.contains($0.id)}}
-    var hidden:Int{selection.filter{!visibleIDs.contains($0.id)}.count}
-    var returnLabel:String{selection.isEmpty ? L("return_selected"):selection.count==model.pending.count ? L("return_all"):selection.count==1 ? L("return_one_count"):String(format:L("return_count"),selection.count)}
-    var trashLabel:String{selection.isEmpty ? L("trash_selected"):selection.count==1 ? L("trash_one_count"):String(format:L("trash_count"),selection.count)}
+    private var visible:[(String,[AssetRow])]{groups.filter{selectedPeriod==nil||$0.0==selectedPeriod}}
+    private var visibleIDs:Set<String>{Set(visible.flatMap{$0.1.map(\.id)})}
+    private var selection:[AssetRow]{rows.filter{selected.contains($0.id)}}
+    private var hidden:Int{selection.filter{!visibleIDs.contains($0.id)}.count}
+    private var returnLabel:String{selection.isEmpty ? L("return_selected"):selection.count==rows.count ? L("return_all"):selection.count==1 ? L("return_one_count"):String(format:L("return_count"),selection.count)}
+    private var trashLabel:String{selection.isEmpty ? L("trash_selected"):selection.count==1 ? L("trash_one_count"):String(format:L("trash_count"),selection.count)}
+    private var modeIcon:String{mode == .detailed ? "rectangle.grid.1x2":mode == .list ? "list.bullet":"square.grid.2x2"}
+    private var controls:some View{
+        HStack(spacing:8){
+            Menu{
+                ForEach(ReviewMode.allCases,id:\.self){choice in
+                    Button{model.update{if catalog==nil{$0.queueMode=choice}else{$0.sortedMode=choice}}}label:{if mode==choice{Label(L(choice.rawValue),systemImage:"checkmark")}else{Text(L(choice.rawValue))}}
+                }
+            }label:{Image(systemName:modeIcon).font(.title3).frame(width:44,height:44).contentShape(Rectangle())}.accessibilityLabel(L("review_display_mode")).accessibilityValue(L(mode.rawValue)).accessibilityIdentifier("review.mode")
+            if grouped{
+                Menu{
+                    Button(L("all_dates")){selectedPeriod=nil}
+                    ForEach(groups,id:\.0){name,_ in Button(name){selectedPeriod=name}}
+                }label:{HStack{Text(selectedPeriod ?? L("all_dates"));Image(systemName:"chevron.down").font(.caption)}.padding(9).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:10))}
+            }
+            Button(L("select_all")){selected.formUnion(visibleIDs)}.disabled(model.busy || visibleIDs.isEmpty).frame(minHeight:44)
+        }.frame(maxWidth:.infinity)
+    }
+    private var columns:[GridItem]{
+        if mode == .list || typeSize.isAccessibilitySize{return [GridItem(.flexible())]}
+        return [GridItem(.adaptive(minimum:mode == .grid ? 146:245),spacing:8)]
+    }
+    @ViewBuilder private var queueSummary:some View{
+        if catalog==nil{
+            let photos=rows.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
+            AlignedMetrics(values:[photos.formatted(),(rows.count-photos).formatted(),queueSize(rows)],labels:[L("photos"),L("videos"),L("total_size")],compact:true)
+        }
+    }
+    private func reviewCard(_ row:AssetRow)->some View{
+        ReviewCard(row:row,model:model,selected:selected.contains(row.id),
+            toggle:{selected=ReviewSelection.toggle(row.id,in:selected)},preview:{preview=row},
+            returnAction:{requestIndividual(row)},mode:mode)
+    }
+    private func reviewGroup(_ name:String,_ items:[AssetRow])->some View{
+        VStack(spacing:8){
+            if grouped{
+                Text(name).font(.system(size:monthHeadingSize,weight:.semibold))
+                    .frame(maxWidth:.infinity).accessibilityAddTraits(.isHeader)
+            }
+            LazyVGrid(columns:columns,spacing:8){
+                ForEach(items){row in reviewCard(row)}
+            }
+        }
+    }
+    private var reviewScroll:some View{
+        ScrollView{
+            LazyVStack(spacing:16){
+                ForEach(visible,id:\.0){name,items in reviewGroup(name,items)}
+            }.padding(.top,8).padding(.bottom,8)
+        }
+    }
+    private var returnSelectionButton:some View{
+        Button{prompt=ReviewPrompt(kind:.selected,rows:selection,hidden:hidden)}label:{
+            Text(catalog==nil ? returnLabel:L("reset_selected_sorting")).frame(maxWidth:.infinity,minHeight:44)
+        }.buttonStyle(.bordered).disabled(model.busy||selection.isEmpty)
+    }
+    @ViewBuilder private var finalActionButton:some View{
+        if catalog==nil{
+            Button{model.trash(selection)}label:{
+                Text(trashLabel).foregroundStyle(Color.white).frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(.borderedProminent).tint(.red).disabled(model.busy||selection.isEmpty||selection.contains{!$0.present})
+        }else{
+            Button{prompt=ReviewPrompt(kind:.all,rows:catalogRows,hidden:0)}label:{
+                Text(L("reset_sorting")).frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(.bordered).disabled(model.busy)
+        }
+    }
+    @ViewBuilder private var reviewContent:some View{
+        if rows.isEmpty{
+            Text(L(catalog==nil ? "no_pending":"no_media")).frame(maxWidth:.infinity).padding(.top,16)
+            Spacer()
+        }else{
+            controls
+            reviewScroll
+            SelectionFooter(rows:selection){selected.removeAll()}
+            if hidden>0{Text(String(format:L("hidden_selection"),hidden)).font(.caption).frame(maxWidth:.infinity,alignment:.leading)}
+            returnSelectionButton
+            finalActionButton
+        }
+    }
     var body:some View{
         VStack(spacing:8){
-            if model.pending.isEmpty{Text(L("no_pending")).frame(maxWidth:.infinity).padding(.top,16);Spacer()}
-            else{
-                let photos=model.pending.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
-                AlignedMetrics(values:[photos.formatted(),(model.pending.count-photos).formatted(),queueSize(model.pending)],labels:[L("photos"),L("videos"),L("total_size")])
-                HStack{
-                    Menu{
-                        Button(L("all_dates")){selectedPeriod=nil}
-                        ForEach(groups,id:\.0){name,_ in Button(name){selectedPeriod=name}}
-                    }label:{HStack{Text(selectedPeriod ?? L("all_dates"));Image(systemName:"chevron.down").font(.caption)}.padding(9).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:10))}
-                    Spacer()
-                    Button(L("select_all")){selected.formUnion(visibleIDs)}.disabled(model.busy).frame(minHeight:44)
-                }
-                GutterScrollView{LazyVStack(alignment:.leading,spacing:8){
-                    ForEach(visible,id:\.0){name,items in
-                        Text(name).font(.headline)
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:245))],spacing:8){
-                            ForEach(items){row in
-                                ReviewCard(row:row,model:model,selected:selected.contains(row.id),toggle:{if !selected.insert(row.id).inserted{selected.remove(row.id)}},preview:{preview=row},returnAction:{
-                                    if model.preferences.confirmIndividualReturns{individual=true;optOut=false;returning=[row.id]}
-                                    else{model.returnQueued([row.id])}
-                                })
-                            }
-                        }
-                    }
-                }}.padding(.horizontal,-16)
-                SelectionFooter(rows:selection){selected.removeAll()}
-                if hidden>0{Text(String(format:L("hidden_selection"),hidden)).font(.caption).frame(maxWidth:.infinity,alignment:.leading)}
-                Button{individual=false;returning=Set(selection.map(\.id))}label:{Text(returnLabel).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.bordered).disabled(model.busy||selection.isEmpty)
-                Button{model.trash(selection)}label:{Text(trashLabel).foregroundStyle(.white).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent).tint(.red).disabled(model.busy||selection.isEmpty||selection.contains{!$0.present})
-            }
-        }.padding(.horizontal,16)
-        .onChange(of:model.pending.map(\.id)){ids in selected.formIntersection(ids);if let targets=returning{let valid=targets.intersection(ids);returning=valid.isEmpty ? nil:valid}}
+            queueSummary
+            reviewContent
+        }.padding(.horizontal,16).padding(.bottom,8)
+        .onChange(of:rows.map(\.id)){ids in selected.formIntersection(ids)}
         .onChange(of:groups.map(\.0)){periods in if let selectedPeriod,!periods.contains(selectedPeriod){self.selectedPeriod=nil}}
-        .sheet(isPresented:Binding(get:{returning != nil},set:{if !$0{returning=nil}})){
-            if let ids=returning{
-                VStack(spacing:16){
-                    Text(individual ? L("mark_unsorted_question"):(ids.count==1 ? L("return_one_count"):String(format:L("return_count"),ids.count))+"?").font(.headline)
-                    Text(individual ? L("return_one_explanation"):String(format:L("bulk_return_prompt"),ids.count))
-                    let outside=ids.subtracting(visibleIDs).count
-                    if !individual&&outside>0{Text(String(format:L("hidden_selection"),outside)).font(.caption)}
-                    if individual{Toggle(L("dont_ask_individual"),isOn:$optOut)}
-                    HStack{Button(L("cancel")){returning=nil}.buttonStyle(.bordered);Spacer();Button(L("mark_unsorted")){model.returnQueued(ids,disableIndividualConfirmation:individual&&optOut);returning=nil}.buttonStyle(.borderedProminent)}
-                }.padding(24).presentationDetents([.medium,.large])
+        .alert(L(prompt?.kind == .individual ? "mark_unsorted_question":"sorting_reset_prompt"),isPresented:Binding(get:{prompt != nil},set:{if !$0{prompt=nil}})){
+            if let prompt{
+                if prompt.kind == .individual{
+                    Button(L("mark_unsorted")){apply(prompt)}
+                    Button(L("mark_unsorted_opt_out")){apply(prompt,disable:true)}
+                }else{Button(L(catalog==nil ? "mark_unsorted":"reset"),role:.destructive){apply(prompt)}}
+            }
+            Button(L("cancel"),role:.cancel){prompt=nil}
+        }message:{
+            if let prompt{
+                if prompt.kind == .individual{Text(L(catalog==nil ? "return_one_explanation":"reset_item_explanation"))}
+                else{Text(String(format:L(catalog==nil ? "bulk_return_prompt":"reset_selected_prompt"),prompt.rows.count)+(prompt.hidden>0 ? "\n"+String(format:L("hidden_selection"),prompt.hidden):""))}
             }
         }
         .fullScreenCover(item:$preview){row in FullscreenPreview(row:row,model:model)}
+    }
+    private func requestIndividual(_ row:AssetRow){
+        let confirmation=ReviewPrompt(kind:.individual,rows:[row],hidden:0)
+        if model.preferences.confirmIndividualReturns{prompt=confirmation}else{apply(confirmation)}
+    }
+    private func apply(_ value:ReviewPrompt,disable:Bool=false){
+        defer{prompt=nil}
+        let current=Dictionary(uniqueKeysWithValues:(value.kind == .all ? catalogRows:rows).map{($0.id,$0)})
+        guard value.rows.allSatisfy({row in current[row.id]?.revised==row.revised && current[row.id]?.indexGeneration==row.indexGeneration && current[row.id] != nil}) else{model.problem=L("error_state");return}
+        model.confirmReviewChange(value.rows,queueReturn:catalog==nil,disableIndividualConfirmation:disable,onlySorted:value.kind != .all)
     }
 }
 struct Statistics:View{
@@ -808,14 +1125,16 @@ struct PracticeCard:View{
 }
 struct GuideView:View{
     @ObservedObject var model:AppModel
-    private var settingsInstruction:AttributedString{
-        var result=AttributedString(L("guide_settings_prefix")+" ")
-        var link=AttributedString(L("settings"));link.link=URL(string:"swipemymedia://settings/swipes");result+=link;return result
+    @ScaledMetric(relativeTo:.headline) private var headingSize:CGFloat=20
+    @Environment(\.colorScheme) var colors
+    private var settingsLink:some View{
+        Button{model.openSwipeSettings()}label:{Text(L("settings")).underline().foregroundStyle(Color.interactiveAccent(model.preferences.accent,scheme:colors))}
+            .buttonStyle(.plain).accessibilityAddTraits(.isLink).accessibilityIdentifier("guide.settings-link")
     }
     var body:some View{
         GutterScrollView{VStack(spacing:16){
             VStack(spacing:6){
-                Text(L("current_swipe_mappings")).font(.headline)
+                Text(L("current_swipe_mappings")).font(.system(size:headingSize,weight:.semibold))
                 ForEach(Direction.allCases,id:\.self){direction in
                     let action=model.preferences.bindings[direction] ?? .none
                     HStack(spacing:8){AppIcon(mark:action.icon,label:action.label);Text(L(direction.rawValue)+" · "+action.label)}
@@ -823,16 +1142,16 @@ struct GuideView:View{
             }.frame(maxWidth:.infinity)
             PracticeCard(model:model)
             VStack(spacing:6){
-                Text(L("how_it_works")).font(.headline)
+                Text(L("how_it_works")).font(.system(size:headingSize,weight:.semibold))
                 VStack(alignment:.leading,spacing:6){
                     ForEach(["guide_practice","guide_settings_prefix","guide_trash","guide_undo","guide_albums"],id:\.self){id in
                         HStack(alignment:.firstTextBaseline,spacing:8){
                             Text("–").foregroundStyle(.secondary)
                             if id=="guide_settings_prefix"{
-                                Text(settingsInstruction).environment(\.openURL,OpenURLAction{url in
-                                    if url.scheme=="swipemymedia"{model.openSwipeSettings();return .handled}
-                                    return .discarded
-                                })
+                                ViewThatFits(in:.horizontal){
+                                    HStack(alignment:.firstTextBaseline,spacing:4){Text(L(id)).fixedSize(horizontal:true,vertical:false);settingsLink}
+                                    VStack(alignment:.leading,spacing:0){Text(L(id));settingsLink}
+                                }
                             }else{Text(L(id))}
                         }
                     }

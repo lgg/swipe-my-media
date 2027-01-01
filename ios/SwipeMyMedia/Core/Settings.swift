@@ -27,6 +27,15 @@ enum NavigationOrder{
         return Int(max(0,min(Double(count-1),(offset/stride).rounded())))
     }
 }
+enum AppRoute: Hashable { case section(Section), viewer, sorted, setup }
+enum ContextNavigation{
+    static func pushing(_ route:AppRoute,onto path:[AppRoute],root:Section)->[AppRoute]{
+        if route == .section(root){return []}
+        if let index=path.firstIndex(of:route){return Array(path.prefix(index+1))}
+        return path+[route]
+    }
+}
+enum ReviewMode: String, Codable, CaseIterable { case detailed, list, grid }
 enum PreferenceReset { case swipes, navigation }
 struct Preferences: Codable {
     mutating func reset(_ target:PreferenceReset){
@@ -40,7 +49,7 @@ struct Preferences: Codable {
         else if section != .home{sections.removeAll{$0==section}}
     }
     mutating func moveSection(_ section:Section,to target:Section){
-        guard section != target,let from=sections.firstIndex(of:section),let to=sections.firstIndex(of:target) else{return}
+        guard section != target,sections.contains(section),let to=sections.firstIndex(of:target) else{return}
         sections=NavigationOrder.moving(sections,section,to:to)
     }
     var theme = Theme.system
@@ -55,6 +64,8 @@ struct Preferences: Codable {
     var catalogOrder = CatalogOrder.oldest
     var assetOrder = AssetOrder.oldest
     var grid = true
+    var queueMode = ReviewMode.detailed
+    var sortedMode = ReviewMode.detailed
     var hideCompleted = false
     var progress = true
     var creationDate = true
@@ -108,6 +119,8 @@ struct PreferenceStore {
         guard var object=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw CocoaError(.coderInvalidValue)}
         if object["confirmIndividualReturns"]==nil{object["confirmIndividualReturns"]=true}
         if object["swipeActionLabels"]==nil{object["swipeActionLabels"]=true}
+        if object["queueMode"]==nil{object["queueMode"]="detailed"}
+        if object["sortedMode"]==nil{object["sortedMode"]="detailed"}
         return try JSONDecoder().decode(Preferences.self,from:JSONSerialization.data(withJSONObject:object))
     }
     func write(_ p: Preferences) throws {

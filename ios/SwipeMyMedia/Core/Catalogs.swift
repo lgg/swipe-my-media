@@ -5,6 +5,7 @@ struct Catalog: Identifiable {
     let assets: [Media]
     var date: Date? = nil
     var number: Int? = nil
+    var isMonth:Bool { titleKey == "month" || titleKey == "unknown_date" }
     var unsorted: Int { assets.filter { $0.decision == .unsorted }.count }
     var complete: Bool { unsorted == 0 && !assets.isEmpty }
     var oldest: Int64? { assets.compactMap(\.created).min() }
@@ -41,6 +42,20 @@ enum Catalogs {
         case .batch:
             let known=Dictionary(uniqueKeysWithValues:assets.map{($0.id,$0)})
             return batches.enumerated().map { index,ids in Catalog(id:namespace+"/batch/\(index+1)",titleKey:"batch",assets:ids.compactMap{known[$0]},number:index+1) }
+        }
+    }
+    /// Expose the stored Top-N membership while sorting. The completed snapshot
+    /// stays reviewable beside the next largest-remaining catalog.
+    static func withTopSnapshots(_ catalogs:[Catalog],assets:[Media],snapshots:[String:[String]])->[Catalog]{
+        let known=Dictionary(uniqueKeysWithValues:assets.map{($0.id,$0)})
+        return catalogs.flatMap{catalog -> [Catalog] in
+            guard catalog.titleKey=="top" else{return [catalog]}
+            var seen=Set<String>()
+            let snapshot=(snapshots[catalog.id] ?? []).filter{seen.insert($0).inserted}.compactMap{known[$0]}
+            guard !snapshot.isEmpty else{return [catalog]}
+            let prior=Catalog(id:catalog.id,titleKey:catalog.titleKey,assets:snapshot,date:catalog.date,number:catalog.number)
+            if snapshot.contains(where:{$0.decision == .unsorted}) || catalog.assets.isEmpty{return [prior]}
+            return [catalog,Catalog(id:catalog.id+"/previous",titleKey:catalog.titleKey,assets:snapshot,date:catalog.date,number:catalog.number)]
         }
     }
     static func ordered(_ catalogs:[Catalog],order:CatalogOrder) -> [Catalog] {
