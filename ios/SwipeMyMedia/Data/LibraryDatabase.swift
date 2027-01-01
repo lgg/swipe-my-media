@@ -169,6 +169,94 @@ final class LibraryDatabase {
             return DecisionUpdate(row:updated,lifetime:try LifetimeRow.fetchOne(db,key:row.id),history:try HistoryRow.fetchOne(db,sql:"SELECT * FROM history ORDER BY id DESC LIMIT 1"))
         }
     }
+    struct SessionPreparation {
+        let catalog:Catalog
+        let snapshot:[String]
+        let queueIDs:[String]
+        let skipped:[String]
+        let reviewed:Set<String>
+        let reviewing:Bool
+    }
+
+    /// Build and persist the queue on the database executor in one transaction.
+    /// The caller captures the visible membership; refreshes can invalidate it
+    /// but cannot add unrelated files to the newly opened sorting session.
+    func prepareSession(_ catalog:Catalog,visible:[Media],eligibility:Eligibility,scope:Scope,
+                        syncFavorites:Bool,order:AssetOrder,shuffle:Bool,seed:UInt64)async throws->SessionPreparation{
+        try await queue.write{db in
+            let visibleIDs=Set(visible.map(\.id))
+            let accessible=try AssetRow.fetchAll(db,sql:"SELECT * FROM assets WHERE present=1")
+            let current=MediaRules.eligible(accessible.filter{visibleIDs.contains($0.id)}.map{$0.media(sync:syncFavorites)},eligibility,scope)
+            let map=Dictionary(uniqueKeysWithValues:current.map{($0.id,$0)})
+            let stored=try QueueRow.fetchAll(db,sql:"SELECT * FROM queue WHERE catalog=? ORDER BY position,assetId",arguments:[catalog.id])
+            let frozen=catalog.titleKey=="top" || shuffle
+            let members=Set(catalog.assets.map(\.id))
+            let hasRemaining=stored.contains{row in map[row.assetId]?.decision == .unsorted && (frozen || members.contains(row.assetId))}
+            let selected=catalog.assets.compactMap{map[$0.id]}
+            let eligible=MediaRules.ordered(selected.filter{$0.decision == .unsorted},shuffle ? .random:order,seed:seed).map(\.id)
+            var seen=Set<String>()
+            let candidates:[String]
+            if frozen && hasRemaining{candidates=stored.map(\.assetId)}
+            else if frozen{candidates=eligible}
+            else{candidates=stored.filter{!$0.skipped}.map(\.assetId)+eligible}
+            let snapshot=candidates.filter{map[$0] != nil && (frozen || members.contains($0)) && seen.insert($0).inserted}
+            let skipped=frozen && !hasRemaining ? []:stored.filter{$0.skipped && map[$0.assetId] != nil && (frozen || members.contains($0.assetId))}.map(\.assetId)
+            if frozen && !hasRemaining{try db.execute(sql:"DELETE FROM queue WHERE catalog=?",arguments:[catalog.id])}
+            let skipSet=Set(skipped)
+            for (position,id) in snapshot.enumerated() where !skipSet.contains(id){
+                try QueueRow(catalog:catalog.id,assetId:id,position:Int64(position),skipped:false).save(db)
+            }
+            let reviewing:Bool
+            if hasRemaining{reviewing=try Bool.fetchOne(db,sql:"SELECT reviewing FROM queue_sessions WHERE catalog=?",arguments:[catalog.id]) ?? false}
+            else{
+                reviewing=false
+                try db.execute(sql:"INSERT OR REPLACE INTO queue_sessions(catalog,reviewing) VALUES (?,0)",arguments:[catalog.id])
+            }
+            let active=Catalog(id:catalog.id,titleKey:catalog.titleKey,assets:frozen ? snapshot.compactMap{map[$0]}:selected,date:catalog.date,number:catalog.number)
+            return SessionPreparation(catalog:active,snapshot:snapshot,queueIDs:MediaRules.queue(snapshot,skipped:skipped,current:map),
+                                      skipped:skipped,reviewed:hasRemaining ? Set(stored.filter(\.reviewed).map(\.assetId)):[],reviewing:reviewing)
+        }
+    }
+
+    /// Only award a completion when the same captured catalog has no present
+    /// unsorted members in SQLite. Avoid blocking the last card on a full reload.
+    func recordCatalogCompletion(_ id:String,members:Set<String>)async throws->Int?{
+        try await queue.write{db in
+            guard !members.isEmpty else{return nil}
+            var anyPresent=false
+            for member in members{
+                if let row=try AssetRow.fetchOne(db,key:member),row.present{
+                    anyPresent=true
+                    if row.decision==Decision.unsorted.rawValue{return nil}
+                }
+            }
+            guard anyPresent else{return nil}
+            try db.execute(sql:"INSERT OR IGNORE INTO catalog_completions(id,completed) VALUES (?,?)",arguments:[id,Int64(Date().timeIntervalSince1970)])
+            return try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM catalog_completions") ?? 0
+        }
+    }
+
+    /// One namespace per scope and requested batch size; switching back
+    /// restores existing slots without updating decisions or the deletion queue.
+    func ensureBatches(namespace:String,visible:[Media],size:Int)throws->[[String]]{
+        guard size>0 else{throw StateError.invalidOperation}
+        return try queue.write{db in
+            let existing=try BatchRow.fetchAll(db,sql:"SELECT * FROM batches WHERE namespace=? ORDER BY batch,slot",arguments:[namespace])
+            let grouped=Dictionary(grouping:existing,by:{$0.batch})
+            let old=grouped.keys.sorted().compactMap{grouped[$0]?.sorted{$0.slot<$1.slot}.map(\.assetId)}
+            // Do not trap on a corrupted or incompatible saved namespace.
+            guard old.allSatisfy({$0.count<=size})else{throw StateError.invalidOperation}
+            let next=MediaRules.extendBatches(old,MediaRules.ordered(visible,.oldest).map(\.id),size:size)
+            let known=Set(old.flatMap{$0})
+            for (batch,ids) in next.enumerated(){
+                for (slot,id) in ids.enumerated() where !known.contains(id){
+                    try BatchRow(namespace:namespace,assetId:id,batch:batch,slot:slot).save(db)
+                }
+            }
+            return next
+        }
+    }
+
     func persistSizes(_ sizes:[ResolvedAssetSize]) async throws -> [ResolvedAssetSize] {
         try await queue.write { db in
             var accepted=[ResolvedAssetSize]()

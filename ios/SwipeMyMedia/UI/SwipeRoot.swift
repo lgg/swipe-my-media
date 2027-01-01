@@ -253,7 +253,7 @@ struct HomeView:View{
                 SummaryView(model:model).padding(.bottom,6)
                 Button{
                     model.start(Catalog(id:"shuffle/"+model.scope.rawValue,titleKey:"shuffle",assets:model.scoped),shuffle:true)
-                }label:{HStack(spacing:8){AppIcon(mark:.shuffle,label:L("shuffle"));Text(L("shuffle"))}.frame(maxWidth:.infinity).padding(6)}.buttonStyle(.bordered)
+                }label:{HStack(spacing:8){if model.preparingCatalogID=="shuffle/"+model.scope.rawValue{ProgressView()}else{AppIcon(mark:.shuffle,label:L("shuffle"))};Text(L("shuffle"))}.frame(maxWidth:.infinity).padding(6)}.buttonStyle(.bordered).disabled(model.busy)
                 HStack{
                     Button{analysis(false)}label:{HStack(spacing:8){AppIcon(mark:.series,label:L("series"));Text(L("series"))}.frame(maxWidth:.infinity)}.buttonStyle(.bordered)
                     Button{analysis(true)}label:{HStack(spacing:8){AppIcon(mark:.duplicates,label:L("duplicates"));Text(L("duplicates"))}.frame(maxWidth:.infinity)}.buttonStyle(.bordered)
@@ -336,6 +336,8 @@ struct HomeView:View{
                         }
                     }
                 }.padding(8).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+                    .overlay{if model.preparingCatalogID==catalog.id{ProgressView().padding(10).background(.regularMaterial,in:RoundedRectangle(cornerRadius:10)).allowsHitTesting(false)}}
+                    .disabled(model.busy)
             }
         }
     }

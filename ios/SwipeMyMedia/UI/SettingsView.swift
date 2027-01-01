@@ -182,7 +182,7 @@ struct SettingsToggleRow:View{
                 Text(title)
                 if let helper{Text(helper).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
             }.frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true).accessibilityHidden(true)
-            Toggle(title,isOn:$isOn).labelsHidden().fixedSize().accessibilityLabel(title).accessibilityHint(helper ?? "")
+            Toggle(title,isOn:$isOn).labelsHidden().fixedSize().frame(minWidth:44,minHeight:44).contentShape(Rectangle()).accessibilityLabel(title).accessibilityHint(helper ?? "")
         }.frame(minHeight:44)
     }
 }

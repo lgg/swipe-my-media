@@ -34,3 +34,29 @@ On device, make an Instruments recording using Time Profiler + Core Animation (o
 ## Additional pre-CI audit
 
 The final pass specifically checked moving-view gesture coordinate feedback, priority starvation, nil revision updates, deferred confirmations and atomic native trash preparation. Swipes now use stable global coordinates; size work can reprioritize actual visible assets and an explicit cloud preview refreshes local metadata without background network requests. Confirmations freeze and validate the captured revision and index generation, including visibility changes, before mutation; the system continues to own the actual deletion prompt. Existing settings/decisions survive every schema migration. The audit also fixed stale Batch membership when an excluded Home scope is first enabled and added a Debug-only swipe/undo UI test. The complete physical acceptance matrix above remains unexecuted locally.
+
+
+The additional post-PR source review also moved large catalog preparation and its complete queue transaction to the database executor. Opening captures the source view and membership; navigating elsewhere while preparation is in flight cannot push a stale viewer. Completion writes revalidate the captured membership in SQLite without reloading the library at the end of the animation. This is covered by a native session-resume regression test, including skipped, removed and kept entries and the frozen Top-N scope.
+
+
+Batch grouping is now exercised through the production SQLite namespace API by a 50 → 20 → 50 restart regression test. In-flight session progress excludes removed/inaccessible IDs, and a completely vanished catalog cannot produce an achievement. The source walkthrough also confirmed all fourteen #27 sections are represented in the implementation and this acceptance matrix; real PhotoKit history, native UI/visual behavior and physical timing still require the CI and device gates described above.
+
+
+## Section-to-implementation traceability
+
+| #27 section | Primary implementation or verification |
+| --- | --- |
+| 1 — gesture stability | `SortingGesture`, `SortingCard`, `AppModel.action/undo/start`, SQLite session and decision transactions; four-direction logic and native synthetic drag/undo tests |
+| 2 — resource bytes | `ResourceSizePolicy`, `ResourceRead`, bounded priority worker, generation-matched size cache and aggregate consumers; resource/cancellation/cache tests |
+| 3 — persistent incremental index | `AppModel.refresh`, `PersistentIndexDelta`, SQLite scoped checkpoint and generation migrations; persisted token/delta tests and device reopen/permission matrix |
+| 4 — hit testing and catalogs | `PhotoThumbnail`, `ReviewCard`, `HomeView.catalogGrid`, `AnalysisView`; distinct accessible identifiers and adjacent-control UI tests |
+| 5 — navigation | `SwipeRoot`, `ContextNavigation`, typed `Catalog`, contextual review/guide/settings paths; four-level path logic and native back test |
+| 6 — Home / Statistics | `SummaryView`, `AlignedMetricRow`, scoped filters and catalog groups; visual matrix |
+| 7 — Queue | `MediaReview`, `ReviewCard`, queue preference and native alert actions; selected/opt-out/mode UI tests and stale group journal tests |
+| 8 — Sorted review | Same shared review components, independent mode and captured catalog; selected four-of-ten, Top-N and session resume tests |
+| 9 — Settings | `SettingsView`, `SettingsToggleRow`, native menus and SQLite `ensureBatches`; 50 → 20 → 50 persistence test |
+| 10 — About | Approved brand master, local scaled name/button layout and actual bundle version; physical visual matrix |
+| 11 — Guide | Local 20 pt headlines and accessible settings link with native return |
+| 12 — Viewer | Progress/metadata/media layout, stable gestures and controls; physical visual matrix |
+| 13 — Source | Existing independent metadata generation, promotion verification, contract tests and real post-publication source validation |
+| 14 — Release | iOS version/build/intent and native/shared CI on exact source tree; no device results claimed |

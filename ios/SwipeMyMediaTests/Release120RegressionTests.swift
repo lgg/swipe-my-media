@@ -148,6 +148,66 @@ final class Release120RegressionTests:XCTestCase {
         XCTAssertEqual(try db.assets().first?.bytes,456)
     }
 
+    func testSessionPreparationUsesLiveDecisionsAndCapturedMembership()async throws{
+        let db=try LibraryDatabase(path:":memory:")
+        let items=(0..<8).map{row($0)}
+        try db.reconcile(items)
+        let visible=items.map{$0.media(sync:false)}
+        let catalog=Catalog(id:"all/top/10",titleKey:"top",assets:Array(visible.prefix(4)),number:10)
+        let initial=try await db.prepareSession(catalog,visible:visible,eligibility:Eligibility(),scope:.all,syncFavorites:false,order:.oldest,shuffle:false,seed:1)
+        XCTAssertEqual(initial.queueIDs,items.prefix(4).map(\.id))
+        try db.commit(items[0].id,action:.keep,catalog:catalog.id)
+        try db.commit(items[1].id,action:.skip,catalog:catalog.id)
+        try db.reconcileMissing([items[2].id],hidden:[],fullAccess:true)
+        let changingCatalog=Catalog(id:catalog.id,titleKey:"top",assets:Array(visible.suffix(4)),number:10)
+        let resumed=try await db.prepareSession(changingCatalog,visible:visible,eligibility:Eligibility(),scope:.all,syncFavorites:false,order:.oldest,shuffle:false,seed:99)
+        XCTAssertEqual(resumed.queueIDs,[items[3].id,items[1].id])
+        XCTAssertEqual(resumed.skipped,[items[1].id])
+        XCTAssertEqual(Set(resumed.catalog.assets.map(\.id)),[items[0].id,items[1].id,items[3].id])
+        let incomplete=try await db.recordCatalogCompletion(catalog.id,members:Set(resumed.catalog.assets.map(\.id)))
+        XCTAssertNil(incomplete)
+        try db.commit(items[1].id,action:.keep,catalog:catalog.id)
+        try db.commit(items[3].id,action:.keep,catalog:catalog.id)
+        let complete=try await db.recordCatalogCompletion(catalog.id,members:Set(resumed.catalog.assets.map(\.id)))
+        XCTAssertEqual(complete,1)
+        let repeated=try await db.recordCatalogCompletion(catalog.id,members:Set(resumed.catalog.assets.map(\.id)))
+        XCTAssertEqual(repeated,1)
+    }
+
+    func testPersistedBatchSizeSwitchPreservesSlotsAndDecisions()throws{
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".sqlite")
+        defer{try? FileManager.default.removeItem(at:url)}
+        let items=(0..<73).map{row($0)}
+        let original:[[String]]
+        do{
+            let db=try LibraryDatabase(path:url.path)
+            try db.reconcile(items)
+            original=try db.ensureBatches(namespace:"all:batch:50",visible:items.map{$0.media(sync:false)},size:50)
+            XCTAssertEqual(original.map(\.count),[50,23])
+            try db.commit(items[5].id,action:.keep);try db.commit(items[25].id,action:.trash)
+            let current=try db.assets().map{$0.media(sync:false)}
+            let smaller=try db.ensureBatches(namespace:"all:batch:20",visible:current,size:20)
+            XCTAssertEqual(smaller.map(\.count),[20,20,20,13])
+        }
+        let db=try LibraryDatabase(path:url.path)
+        let current=try db.assets().map{$0.media(sync:false)}
+        XCTAssertEqual(try db.ensureBatches(namespace:"all:batch:50",visible:current,size:50),original)
+        XCTAssertEqual(try db.assets().first{$0.id==items[5].id}?.decision,Decision.kept.rawValue)
+        XCTAssertEqual(try db.pending().map(\.id),[items[25].id])
+    }
+
+    func testSessionProgressIgnoresMissingButNotUnsortedMembers()async throws{
+        let ids=["present","removed","unsorted"]
+        let first=MediaRules.sessionProgress(ids,decisions:["present":.kept,"unsorted":.unsorted])
+        XCTAssertEqual(first.total,2);XCTAssertEqual(first.processed,1);XCTAssertFalse(first.complete)
+        let final=MediaRules.sessionProgress(ids,decisions:["present":.kept])
+        XCTAssertEqual(final.total,1);XCTAssertTrue(final.complete)
+        XCTAssertFalse(MediaRules.sessionProgress(ids,decisions:[:]).complete)
+        let db=try LibraryDatabase(path:":memory:")
+        let empty=try await db.recordCatalogCompletion("empty",members:["removed"])
+        XCTAssertNil(empty)
+    }
+
     func testNativeTrashPreparationRejectsStaleGroupBeforeJournaling()throws{
         let db=try LibraryDatabase(path:":memory:")
         let a=row(1),b=row(2)

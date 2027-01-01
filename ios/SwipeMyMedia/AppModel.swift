@@ -27,6 +27,9 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     }
     private var derivedTask:Task<Void,Never>?
     private func scheduleDerivedMetrics(){
+        #if DEBUG
+        if Self.uiFixture{return}
+        #endif
         derivedTask?.cancel()
         let mediaRows=rows, lifetimeRows=lifetime, prefs=preferences, pendingCount=pending.count
         let complete=scanComplete, adequate=fullAccess, completions=catalogCompletions, cycles=completion.cycles
@@ -108,6 +111,8 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     private var rowByID:[String:AssetRow]=[:]
     @Published var problem:String?
     @Published var active:Catalog?
+    @Published private(set) var preparingCatalogID:String?
+    private var completionWrites=Set<String>()
     @Published var shufflePaused=false
     private var shuffleCount=0
     private var shuffleTimer:Task<Void,Never>?
@@ -188,10 +193,10 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     func viewerProgress(_ catalog:Catalog)->MediaRules.Progress{
         if let cachedProgress{return cachedProgress}
         let ids=catalog.assets.map(\.id)+queueIDs
-        sessionMembers=Set(ids)
         let decisions=Set(ids).reduce(into:[String:Decision]()){result,id in
             if let row=rowByID[id]{result[id]=Decision(rawValue:row.decision)}
         }
+        sessionMembers=Set(ids).intersection(decisions.keys)
         let result=MediaRules.sessionProgress(ids,decisions:decisions);cachedProgress=result;return result
     }
     var eligible:[Media]{
@@ -592,58 +597,52 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
     private func finishOperation(){busy=false;reload();reloadAfterOperation=false;if refreshRequested{refresh()}}
     func updateBatches() throws {
         guard preferences.mode == .batch,let store else{return}
-        let ns=namespace
-        let existing=try store.queue.read{db in try BatchRow.fetchAll(db,sql:"SELECT * FROM batches WHERE namespace=? ORDER BY batch,slot",arguments:[ns])}
-        let grouped=Dictionary(grouping:existing,by:{$0.batch})
-        let old=grouped.keys.sorted().compactMap{grouped[$0]?.sorted{$0.slot<$1.slot}.map(\.assetId)}
-        let next=MediaRules.extendBatches(old,MediaRules.ordered(scoped,.oldest).map(\.id),size:preferences.batchSize)
-        let known=Set(old.flatMap{$0})
-        try store.queue.write{db in
-            for (batch,ids) in next.enumerated(){for (slot,id) in ids.enumerated() where !known.contains(id){try BatchRow(namespace:ns,assetId:id,batch:batch,slot:slot).save(db)}}
-        }
+        let next=try store.ensureBatches(namespace:namespace,visible:scoped,size:preferences.batchSize)
         if batches != next{batches=next}
     }
     func start(_ catalog:Catalog,shuffle:Bool=false) {
-        guard let store else{return}
-        do{
-            let stored=try store.queue.read{db in try QueueRow.fetchAll(db,sql:"SELECT * FROM queue WHERE catalog=? ORDER BY position",arguments:[catalog.id])}
-            let map=Dictionary(uniqueKeysWithValues:scoped.map{($0.id,$0)})
-            let hasRemaining=stored.contains{map[$0.assetId]?.decision == .unsorted}
-            let eligible=MediaRules.ordered(catalog.assets.filter{$0.decision == .unsorted},shuffle ? .random : preferences.assetOrder,seed:UInt64.random(in:0...UInt64.max)).map(\.id)
-            let frozen=catalog.titleKey=="top" || shuffle
-            let members=Set(catalog.assets.map(\.id))
-            var snapshot:[String]
-            if frozen&&hasRemaining{snapshot=stored.map(\.assetId)}
-            else if frozen{snapshot=eligible}
-            else {
-                var seen=Set<String>()
-                snapshot=(stored.filter{!$0.skipped}.map(\.assetId)+eligible).filter{seen.insert($0).inserted}
+        guard let store,access,!busy,!routes.contains(.viewer) else{return}
+        let origin=section,path=routes,mediaScope=scope,prefs=preferences,visible=scoped
+        let authorization=PhotoLibrary.authorization,seed=UInt64.random(in:0...UInt64.max)
+        preparingCatalogID=catalog.id;busy=true
+        Task{
+            defer{
+                preparingCatalogID=nil;busy=false
+                if reloadAfterOperation{reload();reloadAfterOperation=false}
+                if refreshRequested{refresh()}
             }
-            snapshot=snapshot.filter{map[$0] != nil && (frozen || members.contains($0))}
-            skipped=frozen && !hasRemaining ? [] : stored.filter{$0.skipped&&map[$0.assetId] != nil && (frozen || members.contains($0.assetId))}.map(\.assetId)
-            try store.queue.write{db in
-                if frozen && !hasRemaining{try db.execute(sql:"DELETE FROM queue WHERE catalog=?",arguments:[catalog.id])}
-                let skipSet=Set(skipped)
-                for (index,id) in snapshot.enumerated() where !skipSet.contains(id){
-                    try QueueRow(catalog:catalog.id,assetId:id,position:Int64(index),skipped:false).save(db)
-                }
-            }
-            if catalog.titleKey=="top"{topSnapshots[catalog.id]=snapshot}
-            queueIDs=MediaRules.queue(snapshot,skipped:skipped,current:map)
-            reviewedSkipped=Set(stored.filter(\.reviewed).map(\.assetId))
-            if hasRemaining{reviewPass=try store.queue.read{db in try Bool.fetchOne(db,sql:"SELECT reviewing FROM queue_sessions WHERE catalog=?",arguments:[catalog.id]) ?? false}}else{reviewPass=false}
-            if !hasRemaining{try store.queue.write{db in try db.execute(sql:"INSERT OR REPLACE INTO queue_sessions(catalog,reviewing) VALUES (?,0)",arguments:[catalog.id])}}
-            resetSession()
-            active=frozen ? Catalog(id:catalog.id,titleKey:catalog.titleKey,assets:snapshot.compactMap{map[$0]},date:catalog.date,number:catalog.number):catalog
-            restartShuffleLimit();push(.viewer)
-        }catch{problem=L("error_state")}
+            do{
+                let plan=try await store.prepareSession(catalog,visible:visible,eligibility:prefs.eligibility,scope:mediaScope,
+                                                        syncFavorites:prefs.systemFavorites,order:prefs.assetOrder,shuffle:shuffle,seed:seed)
+                // A tab/filter change while the queue is being saved must not
+                // unexpectedly navigate the user to a stale destination.
+                guard access,PhotoLibrary.authorization==authorization,section==origin,routes==path,scope==mediaScope,
+                      preferences.eligibility==prefs.eligibility,preferences.systemFavorites==prefs.systemFavorites,
+                      preferences.mode==prefs.mode,preferences.batchSize==prefs.batchSize else{return}
+                if reloadAfterOperation{reload();reloadAfterOperation=false}
+                if catalog.titleKey=="top"{topSnapshots[catalog.id]=plan.snapshot}
+                skipped=plan.skipped;queueIDs=plan.queueIDs;reviewedSkipped=plan.reviewed;reviewPass=plan.reviewing
+                resetSession();active=plan.catalog
+                restartShuffleLimit();push(.viewer)
+            }catch{problem=L("error_state")}
+        }
     }
     func exit(){guard !busy else{return};if let i=routes.firstIndex(of:.viewer){routes.removeSubrange(i...)};clearSession()}
     private func clearSession(){resetSession();shuffleTimer?.cancel();shufflePaused=false;active=nil;queueIDs=[];skipped=[];reviewPass=false;reviewedSkipped=[]}
     func reviewSkipped(){guard let catalog=active,let store else{return};do{try store.queue.write{db in try db.execute(sql:"UPDATE queue SET reviewed=0 WHERE catalog=?",arguments:[catalog.id]);try db.execute(sql:"INSERT OR REPLACE INTO queue_sessions(catalog,reviewing) VALUES (?,1)",arguments:[catalog.id])};reviewedSkipped=[];reviewPass=true}catch{problem=L("error_state")}}
     func completeCatalog(){
-        guard let catalog=active,!catalog.assets.isEmpty,scanComplete,fullAccess,let store,queueIDs.allSatisfy({id in rowByID[id]?.decision != Decision.unsorted.rawValue})else{return}
-        do{try store.queue.write{db in try db.execute(sql:"INSERT OR IGNORE INTO catalog_completions(id,completed) VALUES (?,?)",arguments:[catalog.id,Int64(Date().timeIntervalSince1970)])};reload()}catch{problem=L("error_state")}
+        guard let catalog=active,!catalog.assets.isEmpty,scanComplete,fullAccess,let store,
+              queueIDs.allSatisfy({id in rowByID[id]?.decision != Decision.unsorted.rawValue}),
+              completionWrites.insert(catalog.id).inserted else{return}
+        let members=Set(catalog.assets.map(\.id)+queueIDs)
+        Task{
+            defer{completionWrites.remove(catalog.id)}
+            do{
+                if let count=try await store.recordCatalogCompletion(catalog.id,members:members){
+                    catalogCompletions=max(catalogCompletions,count);scheduleDerivedMetrics()
+                }
+            }catch{problem=L("error_state")}
+        }
     }
     func clearMarks(){guard let store,!busy else{return};do{for row in pending{try store.cancelMark(row.id)};reload()}catch{problem=L("error_state")}}
     private func reconcileViewerResets(_ ids:Set<String>){
@@ -814,7 +813,7 @@ func L(_ key:String)->String { NSLocalizedString(key,comment:"") }
         push(.section(destination))
     }
     func openSwipeSettings(){settingsSwipeTarget=true;openContext(.settings)}
-    func openSorted(_ catalog:Catalog){reviewSorted=catalog;push(.sorted)}
+    func openSorted(_ catalog:Catalog){guard !busy else{return};reviewSorted=catalog;push(.sorted)}
     func setRoutes(_ path:[AppRoute]){
         guard !busy || path.contains(.viewer) || !routes.contains(.viewer) else{return}
         let old=routes;routes=path
