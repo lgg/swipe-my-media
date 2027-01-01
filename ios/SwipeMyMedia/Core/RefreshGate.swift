@@ -20,3 +20,14 @@ struct MediaRefreshPlan{
         switch work{case .full:requireFull();case .changes(let ids):record(ids)}
     }
 }
+
+// Persistent history is consumed in order; an insertion/update after a deletion
+// means the final state must be fetched rather than treated as definitively deleted.
+struct PersistentIndexDelta{
+    private(set) var affected=Set<String>()
+    private(set) var deleted=Set<String>()
+    mutating func record(inserted:Set<String>,updated:Set<String>,deleted:Set<String>){
+        affected.formUnion(inserted);affected.formUnion(updated);affected.formUnion(deleted)
+        self.deleted.subtract(inserted);self.deleted.subtract(updated);self.deleted.formUnion(deleted)
+    }
+}

@@ -1,0 +1,226 @@
+import XCTest
+import Photos
+@testable import SwipeMyMedia
+
+final class Release120RegressionTests:XCTestCase {
+    private func row(_ n:Int,revision:Int64=1,bytes:Int64?=nil)->AssetRow{
+        AssetRow(id:"asset-\(n)",name:"photo-\(n).jpg",kind:MediaKind.photo.rawValue,created:Int64(n),added:nil,bytes:bytes,revised:revision)
+    }
+
+    func testFourDirectionsThresholdAndImmutableCardIdentity(){
+        XCTAssertEqual(SwipeRouting.direction(x:-90,y:12),.left)
+        XCTAssertEqual(SwipeRouting.direction(x:90,y:12),.right)
+        XCTAssertEqual(SwipeRouting.direction(x:12,y:-90),.up)
+        XCTAssertEqual(SwipeRouting.direction(x:12,y:90),.down)
+        XCTAssertFalse(SwipeRouting.accepted(x:60,y:0,width:320,height:600,sensitivity:.standard))
+        XCTAssertTrue(SwipeRouting.accepted(x:80,y:0,width:320,height:600,sensitivity:.standard))
+        XCTAssertTrue(SwipeRouting.accepted(x:0,y:-140,width:320,height:600,sensitivity:.standard))
+        XCTAssertFalse(SwipeRouting.accepted(x:0,y:-140,width:320,height:600,sensitivity:.strict))
+        let session=UUID()
+        let card=CardIdentity(id:"a",revision:1,session:session)
+        XCTAssertEqual(card,CardIdentity(id:"a",revision:1,session:session))
+        XCTAssertNotEqual(card,CardIdentity(id:"b",revision:1,session:session))
+        XCTAssertNotEqual(card,CardIdentity(id:"a",revision:2,session:session))
+        XCTAssertNotEqual(card,CardIdentity(id:"a",revision:1,session:UUID()))
+    }
+
+    func testAcceptedDecisionsRejectStaleRevisionAndDuplicateKeep()async throws{
+        let db=try LibraryDatabase(path:":memory:")
+        let a=row(1),b=row(2),c=row(3)
+        try db.reconcile([a,b,c])
+        let first=try await db.commitAccepted(a,action:.keep,catalog:"session",favoriteCounts:false,skippedInReview:false)
+        XCTAssertEqual(first.row.id,a.id)
+        XCTAssertEqual(first.row.decision,Decision.kept.rawValue)
+        do{_ = try await db.commitAccepted(a,action:.trash,catalog:"session",favoriteCounts:false,skippedInReview:false);XCTFail("Already sorted card accepted")}catch{}
+        try db.reconcile([row(2,revision:2)])
+        do{_ = try await db.commitAccepted(b,action:.trash,catalog:"session",favoriteCounts:false,skippedInReview:false);XCTFail("Stale revision accepted")}catch{}
+        let second=try await db.commitAccepted(c,action:.trash,catalog:"session",favoriteCounts:false,skippedInReview:false)
+        XCTAssertEqual(second.row.id,c.id)
+        XCTAssertEqual(try db.history().count,2)
+        let history=try XCTUnwrap(second.history?.id)
+        let undo=try await db.undoAccepted(history)
+        XCTAssertEqual(undo.row.id,c.id)
+        XCTAssertEqual(undo.row.decision,Decision.unsorted.rawValue)
+        XCTAssertTrue(try XCTUnwrap(undo.history).undone)
+        XCTAssertEqual(try db.assets().first{$0.id==a.id}?.decision,Decision.kept.rawValue)
+    }
+
+    func testSizeRevisionCachePersistsAndRemovedRowsCannotBeResurrected()async throws{
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".sqlite")
+        defer{try? FileManager.default.removeItem(at:url)}
+        let a=row(1),b=row(2),c=row(3)
+        do{
+            let db=try LibraryDatabase(path:url.path)
+            try db.reconcile([a,b,c]);try db.commit(a.id,action:.trash)
+            let sizes=[ResolvedAssetSize(id:a.id,revision:1,bytes:0),ResolvedAssetSize(id:b.id,revision:1,bytes:512)]
+            let accepted=try await db.persistSizes(sizes)
+            XCTAssertEqual(Set(accepted.map(\.id)),Set([a.id,b.id]))
+            try db.saveIndexCheckpoint(Data([1,2,3]),scope:3)
+        }
+        let db=try LibraryDatabase(path:url.path)
+        XCTAssertEqual(try db.indexCheckpoint(scope:3),Data([1,2,3]))
+        XCTAssertNil(try db.indexCheckpoint(scope:4))
+        try db.reconcile([a,b,c])
+        XCTAssertEqual(try db.pending().first?.bytes,0)
+        XCTAssertEqual(try db.assets().first{$0.id==b.id}?.bytes,512)
+        XCTAssertNil(try db.assets().first{$0.id==c.id}?.bytes)
+        try db.reconcile([row(2,revision:2)])
+        try db.reconcileMissing([c.id],hidden:[],fullAccess:false)
+        let stale=try await db.persistSizes([ResolvedAssetSize(id:b.id,revision:1,bytes:1),ResolvedAssetSize(id:c.id,revision:1,bytes:1)])
+        XCTAssertTrue(stale.isEmpty)
+        XCTAssertNil(try db.assets().first{$0.id==b.id}?.bytes)
+        XCTAssertFalse(try db.assets().contains{$0.id==c.id})
+        XCTAssertEqual(try db.pending().first?.id,a.id)
+        try db.invalidateIndexCheckpoint()
+        XCTAssertNil(try db.indexCheckpoint(scope:3))
+    }
+
+    func testOrderedPersistentHistoryIncludesSameCountChangesAndRestoration(){
+        var delta=PersistentIndexDelta()
+        delta.record(inserted:["new"],updated:["edited"],deleted:["removed","restored"])
+        delta.record(inserted:["restored"],updated:["edited"],deleted:[])
+        XCTAssertEqual(delta.affected,Set(["new","edited","removed","restored"]))
+        XCTAssertEqual(delta.deleted,Set(["removed"]))
+        delta.record(inserted:[],updated:[],deleted:["restored"])
+        XCTAssertEqual(delta.deleted,Set(["removed","restored"]))
+    }
+
+    func testSelectedFourOfTenResetAndStaleConfirmationIsAtomic()throws{
+        let db=try LibraryDatabase(path:":memory:")
+        let rows=(0..<10).map{row($0)}
+        try db.reconcile(rows)
+        for item in rows{try db.commit(item.id,action:.keep)}
+        let chosen=Array(rows.prefix(4)),ids=Set(chosen.map(\.id))
+        let revisions=Dictionary(uniqueKeysWithValues:chosen.map{($0.id,$0.revised)})
+        try db.reconcile([row(2,revision:2)])
+        XCTAssertThrowsError(try db.resetSorting(ids,onlySorted:true,revisions:revisions))
+        XCTAssertTrue(try db.assets().allSatisfy{$0.decision==Decision.kept.rawValue})
+        let fresh=Dictionary(uniqueKeysWithValues:try db.affectedAssets(ids).map{($0.id,$0.revised)})
+        XCTAssertEqual(try db.resetSorting(ids,onlySorted:true,revisions:fresh),4)
+        XCTAssertEqual(Set(try db.assets().filter{$0.decision==Decision.unsorted.rawValue}.map(\.id)),ids)
+        XCTAssertEqual(try db.assets().filter{$0.decision==Decision.kept.rawValue}.count,6)
+    }
+
+    func testQueueOptOutOnlyCountsSuccessfulReturnsAndHiddenSelection()throws{
+        let a=row(1),b=row(2)
+        var selected=ReviewSelection.toggle(a.id,in:[])
+        selected=ReviewSelection.toggle(b.id,in:selected)
+        XCTAssertEqual(selected,[a.id,b.id])
+        XCTAssertEqual(ReviewSelection.valid(selected,in:[b]),[b.id])
+        XCTAssertEqual(ReviewSelection.toggle(a.id,in:selected),[b.id])
+        let db=try LibraryDatabase(path:":memory:")
+        try db.reconcile([a,b])
+        try db.commit(a.id,action:.trash);try db.commit(b.id,action:.trash)
+        let revisions=Dictionary(uniqueKeysWithValues:[a,b].map{($0.id,$0.revised)})
+        let presence=[a.id:true,b.id:true]
+        try db.reconcileMissing([b.id],hidden:[b.id],fullAccess:true)
+        XCTAssertThrowsError(try db.returnQueued(selected,revisions:revisions,presence:presence))
+        XCTAssertEqual(Set(try db.pending().map(\.id)),selected)
+        XCTAssertEqual(try db.returnQueued([a.id],revisions:revisions,presence:presence),1)
+        XCTAssertEqual(Set(try db.pending().map(\.id)),[b.id])
+        XCTAssertThrowsError(try db.returnQueued([a.id],revisions:revisions,presence:presence))
+    }
+
+    func testVisibleSizePrioritiesStayBoundedAndDoNotDuplicate(){
+        var priorities=SizePriorityQueue(limit:3)
+        for id in ["one","two","three","two","four"]{priorities.prioritize(id)}
+        XCTAssertEqual(priorities.ids,["four","two","three"])
+        XCTAssertEqual(priorities.take(2),["four","two"])
+        XCTAssertEqual(priorities.take(8),["three"])
+        XCTAssertTrue(priorities.ids.isEmpty)
+    }
+
+    func testPersistentChangeInvalidatesSizeWithoutARevision()async throws{
+        let db=try LibraryDatabase(path:":memory:")
+        var unversioned=row(1);unversioned.revised=nil
+        try db.reconcile([unversioned])
+        _=try await db.persistSizes([ResolvedAssetSize(id:unversioned.id,revision:nil,bytes:500)])
+        try db.commit(unversioned.id,action:.keep)
+        try db.reconcile([unversioned],invalidateUnversioned:[unversioned.id])
+        let result=try XCTUnwrap(db.assets().first)
+        XCTAssertNil(result.bytes)
+        XCTAssertEqual(result.decision,Decision.kept.rawValue)
+        XCTAssertNotEqual(result.indexGeneration,unversioned.indexGeneration)
+        let stale=try await db.persistSizes([ResolvedAssetSize(id:result.id,revision:nil,bytes:123,indexGeneration:unversioned.indexGeneration)])
+        XCTAssertTrue(stale.isEmpty)
+        let valid=try await db.persistSizes([ResolvedAssetSize(id:result.id,revision:nil,bytes:456,indexGeneration:result.indexGeneration)])
+        XCTAssertEqual(valid.count,1)
+        XCTAssertEqual(try db.assets().first?.bytes,456)
+    }
+
+    func testNativeTrashPreparationRejectsStaleGroupBeforeJournaling()throws{
+        let db=try LibraryDatabase(path:":memory:")
+        let a=row(1),b=row(2)
+        try db.reconcile([a,b])
+        try db.commit(a.id,action:.trash);try db.commit(b.id,action:.trash)
+        let targets=try db.pending()
+        let journal=targets.map{OperationRow(id:UUID().uuidString,assetId:$0.id,kind:"trash",expected:"true",prior:"false",created:1)}
+        try db.reconcile([row(2,revision:2)])
+        XCTAssertThrowsError(try db.prepareTrashGroup(journal,targets:targets))
+        // No partially prepared native operation may survive a stale member.
+        XCTAssertEqual(try db.interruptUnconfirmed(),0)
+        XCTAssertEqual(try db.pending().count,2)
+        try db.prepareTrashGroup(journal,targets:db.pending())
+        XCTAssertEqual(try db.interruptUnconfirmed(),2)
+    }
+
+    func testIndependentReviewPreferencesAndLegacyMigration()throws{
+        var preferences=Preferences();preferences.grid=false
+        preferences.queueMode = .list;preferences.sortedMode = .grid
+        let restored=try PreferenceStore.decode(JSONEncoder().encode(preferences))
+        XCTAssertFalse(restored.grid)
+        XCTAssertEqual(restored.queueMode,.list);XCTAssertEqual(restored.sortedMode,.grid)
+        var legacy=try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(preferences)) as? [String:Any])
+        legacy.removeValue(forKey:"queueMode");legacy.removeValue(forKey:"sortedMode")
+        let migrated=try PreferenceStore.decode(JSONSerialization.data(withJSONObject:legacy))
+        XCTAssertEqual(migrated.queueMode,.detailed);XCTAssertEqual(migrated.sortedMode,.detailed)
+        XCTAssertFalse(migrated.grid)
+    }
+
+    func testContextStackPreservesRootAndAvoidsDuplicateOrCircularPush(){
+        var path=[AppRoute]()
+        for route in [AppRoute.section(.settings),.setup,.section(.statistics),.section(.deletionQueue)]{
+            path=ContextNavigation.pushing(route,onto:path,root:.guide)
+        }
+        XCTAssertEqual(path.count,4)
+        XCTAssertEqual(ContextNavigation.pushing(.section(.deletionQueue),onto:path,root:.guide),path)
+        XCTAssertEqual(ContextNavigation.pushing(.section(.settings),onto:path,root:.guide),[.section(.settings)])
+        XCTAssertEqual(ContextNavigation.pushing(.section(.guide),onto:path,root:.guide),[])
+        path.removeLast()
+        XCTAssertEqual(path.last,.section(.statistics))
+    }
+    func testResourceSelectionUsesCurrentPhotoVideoAndLivePhotoWithoutDoubleCount(){
+        XCTAssertEqual(ResourceSizePolicy.selectedIndices([.photo,.fullSizePhoto,.alternatePhoto,.adjustmentData],video:false,live:false),[1])
+        XCTAssertEqual(ResourceSizePolicy.selectedIndices([.video,.fullSizeVideo,.adjustmentData],video:true,live:false),[1])
+        XCTAssertEqual(ResourceSizePolicy.selectedIndices([.photo,.pairedVideo,.fullSizePhoto,.fullSizePairedVideo],video:false,live:true),[2,3])
+        XCTAssertEqual(ResourceSizePolicy.selectedIndices([.photo],video:false,live:true),[])
+        XCTAssertEqual(ResourceSizePolicy.selectedIndices([.photo,.alternatePhoto],video:false,live:false),[0])
+    }
+
+    func testStreamedByteCountAndCancellationCompletesOnlyOnce()async throws{
+        let read=PhotoLibrary.ResourceRead()
+        let result=try await withCheckedThrowingContinuation{ (continuation:CheckedContinuation<PhotoLibrary.ResourceRead.ResultValue,Error>) in
+            XCTAssertTrue(read.start(continuation))
+            read.receive(Data([1,2]),hash:false);read.receive(Data([3,4,5]),hash:false)
+            read.complete(nil,hash:false);read.complete(nil,hash:false)
+        }
+        XCTAssertEqual(result.bytes,5)
+        let canceled=PhotoLibrary.ResourceRead();canceled.cancel()
+        do{
+            _ = try await withCheckedThrowingContinuation{ (continuation:CheckedContinuation<PhotoLibrary.ResourceRead.ResultValue,Error>) in
+                XCTAssertFalse(canceled.start(continuation))
+            }
+            XCTFail("Canceled read returned bytes")
+        }catch is CancellationError{}
+    }
+
+    func testTopSnapshotHistoryDoesNotBlockNextLargestSession(){
+        let media=(0..<12).map{index in Media(id:"a\(index)",created:Int64(index),bytes:Int64(index+100),kind:.photo,decision:index<3 ? .kept:.unsorted,favorite:false)}
+        let catalog=Catalog(id:"all/top/10",titleKey:"top",assets:Array(media.suffix(9)),number:10)
+        let partial=Catalogs.withTopSnapshots([catalog],assets:media,snapshots:[catalog.id:["a0","a1","a4"]])
+        XCTAssertEqual(partial.map(\.id),[catalog.id]);XCTAssertEqual(partial.first?.assets.map(\.id),["a0","a1","a4"])
+        let complete=Catalogs.withTopSnapshots([catalog],assets:media,snapshots:[catalog.id:["a0","a1","a2"]])
+        XCTAssertEqual(complete.map(\.id),[catalog.id,catalog.id+"/previous"])
+        XCTAssertEqual(complete.last?.complete,true)
+    }
+}

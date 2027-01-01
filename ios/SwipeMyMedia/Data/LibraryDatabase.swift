@@ -16,6 +16,8 @@ struct AssetRow: Codable, FetchableRecord, PersistableRecord, Identifiable, Equa
     var nativeFavorite = false
     var confirmedTrash = false
     var trashPrior: String?
+    var duration:Double?=nil
+    var indexGeneration:Int64=0
     func media(sync: Bool) -> Media {
         Media(id: id, created: created, bytes: bytes, kind: MediaKind(rawValue: kind) ?? .photo,
               decision: Decision(rawValue: decision) ?? .unsorted, favorite: sync ? nativeFavorite : localFavorite)
@@ -125,12 +127,57 @@ final class LibraryDatabase {
                 CREATE TABLE catalog_completions (id TEXT PRIMARY KEY NOT NULL,completed INTEGER NOT NULL);
                 """)
         }
+        migrations.registerMigration("v2-index-checkpoint") { db in
+            try db.execute(sql:"CREATE TABLE index_checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), scope INTEGER NOT NULL, token BLOB NOT NULL)")
+        }
+        migrations.registerMigration("v3-current-resource-sizes"){db in
+            try db.execute(sql:"UPDATE assets SET bytes=NULL WHERE confirmedTrash=0")
+            try db.execute(sql:"DELETE FROM analysis_cache")
+        }
+        migrations.registerMigration("v4-video-duration"){db in try db.execute(sql:"ALTER TABLE assets ADD COLUMN duration REAL")}
+        migrations.registerMigration("v5-index-generation"){db in try db.execute(sql:"ALTER TABLE assets ADD COLUMN indexGeneration INTEGER NOT NULL DEFAULT 0")}
         try migrations.migrate(queue)
     }
     static func persistent() throws -> LibraryDatabase {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                      appropriateFor: nil, create: true)
         return try LibraryDatabase(path: directory.appendingPathComponent("media-state.sqlite").path)
+    }
+    func indexCheckpoint(scope:Int) throws -> Data? {
+        try queue.read { db in try Data.fetchOne(db,sql:"SELECT token FROM index_checkpoint WHERE id=1 AND scope=?",arguments:[scope]) }
+    }
+    func saveIndexCheckpoint(_ token:Data,scope:Int) throws {
+        try queue.write { db in try db.execute(sql:"INSERT OR REPLACE INTO index_checkpoint(id,scope,token) VALUES (1,?,?)",arguments:[scope,token]) }
+    }
+    func invalidateIndexCheckpoint() throws {
+        try queue.write { db in try db.execute(sql:"DELETE FROM index_checkpoint") }
+    }
+    func presentIDs() throws -> Set<String> {
+        try queue.read { db in Set(try String.fetchAll(db,sql:"SELECT id FROM assets WHERE present=1")) }
+    }
+    struct DecisionUpdate {
+        let row:AssetRow
+        let lifetime:LifetimeRow?
+        let history:HistoryRow?
+    }
+    /// Validate the accepted card inside the same transaction as the decision.
+    func commitAccepted(_ row:AssetRow, action:SortAction, catalog:String, favoriteCounts:Bool, skippedInReview:Bool, nativeVerified:Bool=false,newNativeFavorite:Bool?=nil,nativeOperationID:String?=nil,undoData:String?=nil) async throws -> DecisionUpdate {
+        try await queue.write { db in
+            guard let actual=try AssetRow.fetchOne(db,key:row.id),actual.present,actual.revised==row.revised,actual.indexGeneration==row.indexGeneration,actual.decision==Decision.unsorted.rawValue else {throw StateError.staleHistory}
+            try self.commitInDB(db,row.id,action:action,catalog:catalog,favoriteCounts:favoriteCounts,nativeVerified:nativeVerified,newNativeFavorite:newNativeFavorite,nativeOperationID:nativeOperationID,undoData:undoData,skippedInReview:skippedInReview)
+            guard let updated=try AssetRow.fetchOne(db,key:row.id) else {throw StateError.unavailable}
+            return DecisionUpdate(row:updated,lifetime:try LifetimeRow.fetchOne(db,key:row.id),history:try HistoryRow.fetchOne(db,sql:"SELECT * FROM history ORDER BY id DESC LIMIT 1"))
+        }
+    }
+    func persistSizes(_ sizes:[ResolvedAssetSize]) async throws -> [ResolvedAssetSize] {
+        try await queue.write { db in
+            var accepted=[ResolvedAssetSize]()
+            for size in sizes {
+                try db.execute(sql:"UPDATE assets SET bytes=? WHERE id=? AND revised IS ? AND indexGeneration=? AND present=1 AND confirmedTrash=0",arguments:[size.bytes,size.id,size.revision,size.indexGeneration])
+                if db.changesCount==1 {accepted.append(size)}
+            }
+            return accepted
+        }
     }
     func assets() throws -> [AssetRow] {
         try queue.read { db in try AssetRow.fetchAll(db, sql: "SELECT * FROM assets WHERE present=1") }
@@ -144,7 +191,7 @@ final class LibraryDatabase {
     func lifetime() throws -> [LifetimeRow] { try queue.read { try LifetimeRow.fetchAll($0) } }
     func history() throws -> [HistoryRow] { try queue.read { try HistoryRow.fetchAll($0, sql:"SELECT * FROM history ORDER BY id DESC") } }
 
-    @discardableResult func reconcile(_ discovered: [AssetRow], completeAccessIDs: Set<String> = []) throws -> Int {
+    @discardableResult func reconcile(_ discovered: [AssetRow], completeAccessIDs: Set<String> = [],invalidateUnversioned:Set<String>=[]) throws -> Int {
         try queue.write { db in
             var changed=0
             for var incoming in discovered {
@@ -153,7 +200,9 @@ final class LibraryDatabase {
                     incoming.decision = old.confirmedTrash ? Decision.unsorted.rawValue : old.decision
                     incoming.localFavorite = old.localFavorite
                     incoming.trashPrior = old.confirmedTrash ? nil : old.trashPrior
-                    if old.revised == incoming.revised && incoming.bytes == nil { incoming.bytes = old.bytes }
+                    let sameRevision=old.revised==incoming.revised && (incoming.revised != nil || !invalidateUnversioned.contains(incoming.id))
+                    incoming.indexGeneration=old.indexGeneration+(sameRevision && old.present ? 0:1)
+                    if sameRevision && incoming.bytes==nil{incoming.bytes=old.bytes}
                 }
                 if incoming != prior{try incoming.save(db);changed+=1}
             }
@@ -261,20 +310,41 @@ final class LibraryDatabase {
     }
 
     // Queue return is not Undo: a previously sorted item becomes unsorted.
-    func returnQueued(_ ids:Set<String>) throws {
+    @discardableResult func returnQueued(_ ids:Set<String>,revisions:[String:Int64?]?=nil,presence:[String:Bool]?=nil,generations:[String:Int64]?=nil) throws -> Int {
         try queue.write { db in
+            if let revisions{
+                for id in ids{
+                    guard let expected=revisions[id],let row=try AssetRow.fetchOne(db,key:id),row.revised==expected,row.decision==Decision.pending.rawValue,!row.confirmedTrash,presence==nil || presence?[id]==row.present,generations==nil || generations?[id]==row.indexGeneration else{throw StateError.staleHistory}
+                }
+            }
+            var count=0
             for id in ids {
                 try db.execute(sql:"UPDATE assets SET decision='unsorted',trashPrior=NULL WHERE id=? AND decision='pending' AND confirmedTrash=0",arguments:[id])
                 if db.changesCount>0{
+                    count+=1
                     try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[id])
                     try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[id])
                 }
             }
+            return count
         }
     }
 
     func prepare(_ operation: OperationRow) throws { try prepareAll([operation]) }
     func prepareAll(_ operations:[OperationRow])throws{try queue.write{db in for op in operations{try op.insert(db)}}}
+    func prepareTrashGroup(_ operations:[OperationRow],targets:[AssetRow])throws{
+        try queue.write{db in
+            let ids=Set(targets.map(\.id))
+            guard ids.count==targets.count,operations.count==targets.count,
+                  Set(operations.map(\.assetId))==ids,operations.allSatisfy({$0.kind=="trash"}) else{throw StateError.invalidOperation}
+            for target in targets{
+                guard let row=try AssetRow.fetchOne(db,key:target.id),row.present,!row.confirmedTrash,
+                      row.decision==Decision.pending.rawValue,row.revised==target.revised,
+                      row.indexGeneration==target.indexGeneration else{throw StateError.staleHistory}
+            }
+            for operation in operations{try operation.insert(db)}
+        }
+    }
     func failPrepared(_ ids:[String])throws{try queue.write{db in for id in ids{try db.execute(sql:"UPDATE operations SET state='failed' WHERE id=? AND state='prepared'",arguments:[id])}}}
     func interruptUnconfirmed()throws->Int{try queue.write{db in try db.execute(sql:"UPDATE operations SET state='interrupted' WHERE state='prepared'");return db.changesCount}}
 
@@ -303,8 +373,13 @@ final class LibraryDatabase {
         }
     }
 
-    func undoLocal(_ historyID: Int64) throws {
-        try queue.write { db in
+    func undoLocal(_ historyID:Int64)throws{
+        try queue.write{db in _=try self.undoLocalInDB(db,historyID)}
+    }
+    func undoAccepted(_ historyID:Int64)async throws->DecisionUpdate{
+        try await queue.write{db in try self.undoLocalInDB(db,historyID)}
+    }
+    private func undoLocalInDB(_ db:Database,_ historyID:Int64)throws->DecisionUpdate{
             guard var h = try HistoryRow.fetchOne(db, sql: "SELECT * FROM history WHERE undone=0 AND invalidated=0 ORDER BY id DESC LIMIT 1"),
                   h.id == historyID, !h.native else { throw StateError.staleHistory }
             guard var current = try AssetRow.fetchOne(db, key: h.assetId), current.present, !current.confirmedTrash else { throw StateError.unavailable }
@@ -325,11 +400,11 @@ final class LibraryDatabase {
             }
             h.undone = true
             try h.save(db)
-        }
+            return DecisionUpdate(row:current,lifetime:try LifetimeRow.fetchOne(db,key:current.id),history:h)
     }
     func finishNativeUndo(_ historyID:Int64,verifiedFavorite:Bool?=nil,verifiedAlbum:Bool=false,undoOperationID:String?=nil)throws{
         try queue.write{db in
-            guard var h=try HistoryRow.fetchOne(db,sql:"SELECT * FROM history WHERE undone=0 ORDER BY id DESC LIMIT 1"),
+            guard var h=try HistoryRow.fetchOne(db,sql:"SELECT * FROM history WHERE undone=0 AND invalidated=0 ORDER BY id DESC LIMIT 1"),
                   h.id==historyID,h.native,let operationID=h.nativeOperationID,
                   let operation=try OperationRow.fetchOne(db,key:operationID),operation.state=="confirmed",
                   var current=try AssetRow.fetchOne(db,key:h.assetId),current.present,!current.confirmedTrash else{throw StateError.staleHistory}
@@ -345,12 +420,19 @@ final class LibraryDatabase {
             }
         }
     }
-    func resetSorting(_ ids: Set<String>) throws {
+    @discardableResult func resetSorting(_ ids: Set<String>,onlySorted:Bool=false,revisions:[String:Int64?]?=nil,generations:[String:Int64]?=nil) throws -> Int {
         try queue.write { db in
-            for id in ids {
-                try db.execute(sql:"UPDATE assets SET decision='unsorted',trashPrior=NULL WHERE id=? AND present=1 AND confirmedTrash=0",arguments:[id])
-                if db.changesCount>0{try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[id]);try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[id])}
+            if let revisions{
+                for id in ids{
+                    guard let expected=revisions[id],let row=try AssetRow.fetchOne(db,key:id),row.revised==expected,row.present,!row.confirmedTrash,(!onlySorted || row.decision != Decision.unsorted.rawValue),generations==nil || generations?[id]==row.indexGeneration else{throw StateError.staleHistory}
+                }
             }
+            var count=0
+            for id in ids {
+                try db.execute(sql:"UPDATE assets SET decision='unsorted',trashPrior=NULL WHERE id=? AND present=1 AND confirmedTrash=0"+(onlySorted ? " AND decision!='unsorted'":""),arguments:[id])
+                if db.changesCount>0{count+=1;try db.execute(sql:"UPDATE history SET invalidated=1 WHERE assetId=? AND undone=0",arguments:[id]);try db.execute(sql:"DELETE FROM queue WHERE assetId=?",arguments:[id])}
+            }
+            return count
         }
     }
 }
