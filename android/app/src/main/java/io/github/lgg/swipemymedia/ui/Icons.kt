@@ -18,7 +18,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-enum class Mark { HOME, TRASH, STATS, SETTINGS, GUIDE, HISTORY, AWARD, BACK, UNDO, MORE, KEEP, ALBUM, SKIP, FAVORITE, EMPTY, GRID, LIST, SHUFFLE, SERIES, DUPLICATES, SEARCH, MUTE, SOUND, PLAY, PAUSE, ADD, CLOSE, REORDER, CHECK_CIRCLE, BOOKMARK, CHEVRON, DOWN, SCAN, MONITOR, VIDEO }
+enum class Mark { HOME, TRASH, STATS, SETTINGS, GUIDE, HISTORY, AWARD, BACK, UNDO, MORE, KEEP, ALBUM, SKIP, FAVORITE, EMPTY, GRID, LIST, SHUFFLE, SERIES, DUPLICATES, SEARCH, MUTE, SOUND, PLAY, PAUSE, ADD, CLOSE, REORDER, CHECK_CIRCLE, BOOKMARK, CHEVRON, DOWN, SCAN, MONITOR, VIDEO, DETAILED, FEEDBACK, STAR }
 @Composable fun AppIcon(mark:Mark,label:String,modifier:Modifier=Modifier,color:Color=LocalContentColor.current) {
     Canvas(modifier.size(24.dp).semantics{contentDescription=label}) {
         scale(size.width/24f,size.height/24f,pivot=Offset.Zero) {
@@ -64,6 +64,9 @@ enum class Mark { HOME, TRASH, STATS, SETTINGS, GUIDE, HISTORY, AWARD, BACK, UND
                 Mark.SCAN->{path(3f,8f,3f,3f,8f,3f);path(16f,3f,21f,3f,21f,8f);path(21f,16f,21f,21f,16f,21f);path(8f,21f,3f,21f,3f,16f)}
                 Mark.MONITOR->{rect(3f,4f,18f,13f);path(10f,7f,15f,10.5f,10f,14f,close=true);line(12f,17f,12f,21f);line(8f,21f,16f,21f)}
                 Mark.VIDEO->{rect(3f,5f,12f,14f);path(15f,10f,21f,6f,21f,18f,15f,14f)}
+                Mark.DETAILED->{rect(3f,3f,18f,13f);line(6f,19f,18f,19f);line(9f,22f,15f,22f)}
+                Mark.FEEDBACK->{path(3f,4f,21f,4f,21f,17f,10f,17f,4f,22f,4f,17f,3f,17f,close=true);line(7f,9f,17f,9f);line(7f,13f,14f,13f)}
+                Mark.STAR->{path(12f,2f,15f,8.5f,22f,9f,17f,14f,18.5f,21f,12f,17.5f,5.5f,21f,7f,14f,2f,9f,9f,8.5f,close=true)}
                 Mark.REORDER->{for(y in listOf(7f,12f,17f))line(5f,y,19f,y)}
             }
         }

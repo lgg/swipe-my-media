@@ -120,6 +120,8 @@ interface LibraryDao {
     fun observeLifetime(): Flow<List<LifetimeRow>>
     @Query("SELECT * FROM queue WHERE catalog = :catalog ORDER BY position")
     suspend fun queue(catalog: String): List<QueueRow>
+    @Query("SELECT * FROM queue WHERE catalog LIKE '%/top/%' ORDER BY catalog,position")
+    fun observeTopQueues(): Flow<List<QueueRow>>
     @Query("DELETE FROM queue WHERE catalog = :catalog AND assetId = :id")
     suspend fun removeQueueEntry(catalog: String,id: String)
     @Upsert suspend fun upsertQueue(row: QueueRow)
@@ -265,15 +267,18 @@ class LibraryState(private val db: LibraryDatabase) {
     }
 
     // Returning queued items is intentionally different from reversing a mark.
-    suspend fun returnQueued(ids:Set<String>) = db.withTransaction {
+    suspend fun returnQueued(ids:Set<String>):Set<String> = db.withTransaction {
+        val reset=mutableSetOf<String>()
         for(id in ids) {
             val row=dao.asset(id) ?: continue
             if(row.decision==Decision.PENDING.name&&!row.confirmedTrash){
                 dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null))
                 dao.invalidateHistory(id)
                 dao.clearAssetQueues(id)
+                reset.add(id)
             }
         }
+        reset
     }
 
     /** Must be called only after the native trash state is independently verified. */
@@ -332,9 +337,13 @@ class LibraryState(private val db: LibraryDatabase) {
         }
     }
 
-    suspend fun resetSorting(ids: Collection<String>) = db.withTransaction {
+    suspend fun resetSorting(ids: Collection<String>,onlySorted:Boolean=false):Set<String> = db.withTransaction {
+        val reset=mutableSetOf<String>()
         for (id in ids.distinct()) dao.asset(id)?.let { row ->
-            if(row.present && !row.confirmedTrash){dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null));dao.invalidateHistory(id);dao.clearAssetQueues(id)}
+            if(row.present && !row.confirmedTrash && (!onlySorted||row.decision!=Decision.UNSORTED.name)){
+                dao.upsertAsset(row.copy(decision=Decision.UNSORTED.name,trashPrior=null));dao.invalidateHistory(id);dao.clearAssetQueues(id);reset.add(id)
+            }
         }
+        reset
     }
 }

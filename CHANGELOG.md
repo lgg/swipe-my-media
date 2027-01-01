@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 — Android
+
+- Compact aligned Home and Statistics metrics, refined media filters and viewer progress.
+- Three independent review display modes, catalog-aware date grouping and exact selected-only sorting resets.
+- Unified Settings controls, compact About branding, Guide improvements and multi-level Back navigation.
+- Independent Android release with preconfigured Obtainium imports using numeric release versions. iOS remains on its separately released version.
+
 ## 1.1.0
 
 - Cross-platform media review, deletion queue selection and confirmed return to unsorted

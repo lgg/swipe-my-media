@@ -273,6 +273,7 @@
     <string name="return_one_explanation">This file will be removed from the deletion queue and become available for sorting again</string>
     <string name="dont_ask_individual">Don\'t ask again for individual files</string>
     <string name="select_all">Select all</string>
+    <string name="select_file">Select %1$s</string>
     <string name="clear_selection">Clear selection</string>
     <string name="all_dates">All dates</string>
     <string name="total_size">Total size</string>
@@ -338,4 +339,14 @@
     <string name="favorite_counts_helper">Mark a media item as sorted when adding it to favorites</string>
     <string name="shuffle_helper">Limits apply to Shuffle sessions; 0 = unlimited</string>
     <string name="version_label">version %1$s</string>
+    <string name="screencasts">Screencasts</string>
+    <string name="batch_helper">Applies only in Batch mode. Changing the size regroups files without resetting their sorting status</string>
+    <string name="heading_background_checks">Background library checks</string>
+    <string name="review_detailed">Detailed</string>
+    <string name="review_list">Compact list</string>
+    <string name="review_grid">Compact grid</string>
+    <string name="review_display_mode">Display mode</string>
+    <string name="reset_selected_sorting">Reset selected sorting status</string>
+    <string name="reset_selected_prompt">Reset sorting status for %1$d selected files without removing their original media or lifetime statistics?</string>
+    <string name="full_filename">Full filename</string>
 </resources>

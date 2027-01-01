@@ -44,6 +44,7 @@ enum class Theme { SYSTEM, LIGHT, AMOLED }
 enum class Sensitivity { EASY, STANDARD, STRICT }
 enum class CatalogOrder { OLDEST, NEWEST, FEWEST, MOST, LARGEST, SMALLEST, RANDOM }
 enum class AlbumOrder { RECENT, ALPHABETICAL }
+enum class ReviewMode { DETAILED, LIST, GRID }
 enum class Section { HOME, DELETION_QUEUE, STATISTICS, SETTINGS, GUIDE, HISTORY, ACHIEVEMENTS }
 
 data class Preferences(
@@ -61,6 +62,8 @@ data class Preferences(
     val catalogOrder: CatalogOrder = CatalogOrder.OLDEST,
     val assetOrder: Order = Order.OLDEST,
     val grid: Boolean = true,
+    val queueMode: ReviewMode = ReviewMode.DETAILED,
+    val sortedMode: ReviewMode = ReviewMode.DETAILED,
     val hideCompleted: Boolean = false,
     val progress: Boolean = true,
     val creationDate: Boolean = true,
@@ -123,7 +126,7 @@ class PreferenceStore(context: Context) {
         data.put("theme",p.theme.name).put("accent",p.accent)
             .put("includeVideos",p.includeVideos).put("includeScreenshots",p.includeScreenshots).put("includeRecordings",p.includeRecordings)
             .put("sensitivity",p.sensitivity.name).put("mode",p.mode.name).put("batchSize",p.batchSize).put("shuffleLimitCount",p.shuffleLimitCount).put("shuffleLimitMinutes",p.shuffleLimitMinutes)
-            .put("catalogOrder",p.catalogOrder.name).put("assetOrder",p.assetOrder.name).put("grid",p.grid)
+            .put("catalogOrder",p.catalogOrder.name).put("assetOrder",p.assetOrder.name).put("grid",p.grid).put("queueMode",p.queueMode.name).put("sortedMode",p.sortedMode.name)
             .put("hideCompleted",p.hideCompleted).put("progress",p.progress).put("creationDate",p.creationDate)
             .put("fileSize",p.fileSize).put("filename",p.filename).put("actionButtons",p.actionButtons).put("swipeActionLabels",p.swipeActionLabels)
             .put("quickAlbums",p.quickAlbums).put("albumOrder",p.albumOrder.name).put("systemFavorites",p.systemFavorites)
@@ -161,7 +164,7 @@ class PreferenceStore(context: Context) {
             sensitivity=readEnum("sensitivity",defaults.sensitivity),bindings=bindings,
             mode=readEnum("mode",defaults.mode),batchSize=j.optInt("batchSize",50).coerceAtLeast(1),shuffleLimitCount=j.optInt("shuffleLimitCount",0).coerceAtLeast(0),shuffleLimitMinutes=j.optInt("shuffleLimitMinutes",0).coerceIn(0,1440),
             catalogOrder=readEnum("catalogOrder",defaults.catalogOrder),assetOrder=readEnum("assetOrder",defaults.assetOrder),
-            grid=b("grid",true),hideCompleted=b("hideCompleted",false),progress=b("progress",true),
+            grid=b("grid",true),queueMode=readEnum("queueMode",defaults.queueMode),sortedMode=readEnum("sortedMode",defaults.sortedMode),hideCompleted=b("hideCompleted",false),progress=b("progress",true),
             creationDate=b("creationDate",true),fileSize=b("fileSize",true),filename=b("filename",false),
             actionButtons=b("actionButtons",false),swipeActionLabels=b("swipeActionLabels",true),quickAlbums=b("quickAlbums",false),albumOrder=readEnum("albumOrder",defaults.albumOrder),
             systemFavorites=b("systemFavorites",true),favoriteCounts=b("favoriteCounts",false),

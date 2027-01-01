@@ -225,7 +225,7 @@ class LibraryStateTest {
         val a=row();val b=a.copy(id="other",uri="content://media/external/images/media/2")
         state.reconcile(listOf(a,b))
         state.commit(a.id,Action.KEEP);state.commit(a.id,Action.TRASH);state.commit(b.id,Action.TRASH)
-        state.returnQueued(setOf(a.id,"stale"))
+        assertEquals(setOf(a.id),state.returnQueued(setOf(a.id,"stale")))
         assertEquals(Decision.UNSORTED.name,state.dao.asset(a.id)?.decision)
         assertNull(state.dao.asset(a.id)?.trashPrior)
         assertEquals(setOf(b.id),state.dao.allPending().map{it.id}.toSet())
@@ -267,5 +267,60 @@ class LibraryStateTest {
         assertTrue(prefs.edit().putString("preferences",json.toString()).commit())
         assertTrue(store.read().confirmIndividualReturns)
         assertEquals(Theme.AMOLED,store.read().theme)
+    }
+
+    @Test fun selectedSortingResetOnlyTouchesConfirmedFourAndKeepsLifetime()=runBlocking{
+        val rows=(1..10).map{n->row().copy(id="media:$n",uri="content://media/external/images/media/$n")}
+        state.reconcile(rows)
+        rows.forEach{state.commit(it.id,if(it==rows[3])Action.TRASH else Action.KEEP,"catalog")}
+        val selected=rows.take(4).mapTo(HashSet()){it.id}
+        assertEquals(selected,state.resetSorting(selected+"stale",onlySorted=true))
+        rows.forEachIndexed{index,item->
+            val actual=requireNotNull(state.dao.asset(item.id))
+            assertTrue(actual.present)
+            assertFalse(actual.confirmedTrash)
+            assertEquals(if(index<4)Decision.UNSORTED.name else Decision.KEPT.name,actual.decision)
+            assertTrue(requireNotNull(state.dao.lifetime(item.id)).sorted)
+        }
+        assertTrue(state.dao.allPending().isEmpty())
+    }
+
+    @Test fun independentReviewPreferencesAndLegacyDefaults(){
+        val context=ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putString("preferences","{\"grid\":false}").commit()
+        val store=PreferenceStore(context)
+        val defaults=store.read()
+        assertFalse(defaults.grid)
+        assertEquals(ReviewMode.DETAILED,defaults.queueMode)
+        assertEquals(ReviewMode.DETAILED,defaults.sortedMode)
+        store.write(defaults.copy(queueMode=ReviewMode.LIST,sortedMode=ReviewMode.GRID))
+        val restored=PreferenceStore(context).read()
+        assertFalse(restored.grid)
+        assertEquals(ReviewMode.LIST,restored.queueMode)
+        assertEquals(ReviewMode.GRID,restored.sortedMode)
+        store.write(restored.copy(queueMode=ReviewMode.DETAILED))
+        assertEquals(ReviewMode.GRID,PreferenceStore(context).read().sortedMode)
+    }
+
+    @Test fun batchResizeAndReturnKeepsGroupingAndGlobalDecisions()=runBlocking{
+        val rows=(1..60).map{n->row().copy(id="media:$n",uri="content://media/external/images/media/$n",created=n.toLong())}
+        state.reconcile(rows)
+        val ids=rows.map{it.id}
+        suspend fun groups(size:Int):List<List<String>>{
+            val ns="source:batch:$size"
+            val old=state.dao.batches(ns).groupBy{it.batch}.toSortedMap().values.map{items->items.sortedBy{it.slot}.map{it.assetId}}
+            val next=MediaRules.extendBatches(old,ids,size)
+            state.dao.upsertBatches(next.flatMapIndexed{batch,items->items.mapIndexed{slot,id->BatchRow(ns,id,batch,slot)}})
+            return next
+        }
+        val fifty=groups(50)
+        rows.take(4).forEach{state.commit(it.id,if(it==rows[0])Action.TRASH else Action.KEEP)}
+        val twenty=groups(20)
+        val current=state.dao.presentAssets().map{it.media(true)}
+        assertEquals(fifty,groups(50))
+        assertEquals(16,Catalogs.build("20",current,Mode.BATCH,twenty).first().unsorted)
+        assertEquals(46,Catalogs.build("50",current,Mode.BATCH,fifty).first().unsorted)
+        assertEquals(setOf(rows[0].id),state.dao.allPending().map{it.id}.toSet())
+        assertEquals(56,Catalogs.build("all",current,Mode.ALL).single().unsorted)
     }
 }

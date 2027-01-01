@@ -6,6 +6,8 @@ import java.time.YearMonth
 
 data class Catalog(val id: String, val titleKey: String, val assets: List<Media>, val month: YearMonth? = null,
                    val number: Int? = null) {
+    // Capture the catalog kind from its stable model key, never from current preferences or display text.
+    val reviewGroupsByDate get() = titleKey != "month" && titleKey != "unknown_date"
     val unsorted get() = assets.count { it.decision == Decision.UNSORTED }
     val complete get() = unsorted == 0 && assets.isNotEmpty()
     val oldest get() = assets.mapNotNull { it.created }.minOrNull()
@@ -31,6 +33,21 @@ object Catalogs {
             }
             Mode.BATCH -> batches.mapIndexed { index, ids ->
                 Catalog("$namespace/batch/${index+1}","batch",ids.mapNotNull{known[it]},number=index+1)
+            }
+        }
+    }
+    /** Home exposes the actual frozen Top-N session while it is in progress.
+     * A completed prior snapshot is reviewable without preventing the next
+     * largest-remaining session, and has a distinct card key. */
+    fun withTopSnapshots(catalogs:List<Catalog>,media:List<Media>,snapshots:Map<String,List<String>>):List<Catalog>{
+        val known=media.associateBy{it.id}
+        return catalogs.flatMap{catalog->
+            if(catalog.titleKey!="top")listOf(catalog)else{
+                val snapshot=snapshots[catalog.id].orEmpty().distinct().mapNotNull{known[it]}
+                if(snapshot.isEmpty())listOf(catalog)
+                else if(snapshot.any{it.decision==Decision.UNSORTED})listOf(catalog.copy(assets=snapshot))
+                else if(catalog.assets.isEmpty())listOf(catalog.copy(assets=snapshot))
+                else listOf(catalog,catalog.copy(id=catalog.id+"/previous",assets=snapshot))
             }
         }
     }

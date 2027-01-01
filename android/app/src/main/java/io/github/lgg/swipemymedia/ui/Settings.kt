@@ -12,6 +12,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -56,10 +61,18 @@ import io.github.lgg.swipemymedia.R
 import io.github.lgg.swipemymedia.core.*
 
 private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Unit)
-@Composable private fun Toggle(text:Int,value:Boolean,onChange:(Boolean)->Unit){
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=value,role=Role.Switch,onValueChange=onChange).padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-        Text(stringResource(text),modifier=Modifier.weight(1f));Spacer(Modifier.width(12.dp));Switch(value,null,colors=SwitchDefaults.colors(checkedTrackColor=MaterialTheme.colorScheme.primary,checkedThumbColor=MaterialTheme.colorScheme.onPrimary))
+@Composable private fun Toggle(text:Int,value:Boolean,helper:Int?=null,onChange:(Boolean)->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=value,role=Role.Switch,onValueChange=onChange).padding(vertical=4.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
+            Text(stringResource(text),style=MaterialTheme.typography.bodyLarge.copy(lineHeight=19.sp))
+            helper?.let{Text(stringResource(it),style=MaterialTheme.typography.bodySmall.copy(lineHeight=14.sp))}
+        }
+        Switch(value,null,colors=SwitchDefaults.colors(checkedTrackColor=MaterialTheme.colorScheme.primary,checkedThumbColor=MaterialTheme.colorScheme.onPrimary))
     }
+}
+@Composable private fun SettingsHeading(id:Int){
+    Text(stringResource(id),style=MaterialTheme.typography.titleMedium,modifier=Modifier.fillMaxWidth().padding(top=12.dp,bottom=4.dp).semantics{heading()},textAlign=TextAlign.Center)
 }
 @Composable private fun AccentPalette(c:AppController){
     val colors=listOf(0xff26b96a to R.string.accent_emerald,0xff409cff to R.string.accent_blue,0xffff9f0a to R.string.accent_orange,0xfff472b6 to R.string.accent_pink,0xffa78bfa to R.string.accent_purple)
@@ -81,10 +94,11 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
 @Composable fun Settings(c:AppController,chooseDirectory:()->Unit,requestAccess:()->Unit,wizard:()->Unit){
     val p=c.prefs
     val context=LocalContext.current
-    var category by remember{mutableIntStateOf(R.string.general)}
-    var search by remember{mutableStateOf("")}
-    var target by remember{mutableStateOf<Int?>(null)}
-    var scrollRequest by remember{mutableIntStateOf(0)}
+    var category by rememberSaveable{mutableIntStateOf(R.string.general)}
+    var search by rememberSaveable{mutableStateOf("")}
+    var target by rememberSaveable{mutableStateOf<Int?>(null)}
+    var scrollRequest by rememberSaveable{mutableIntStateOf(0)}
+    var handledScroll by rememberSaveable{mutableIntStateOf(0)}
     fun changeSearch(value:String){search=value;target=null;scrollRequest++}
     val listState=rememberLazyListState()
     val focusManager=LocalFocusManager.current
@@ -103,10 +117,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     val settings=mutableListOf<Setting>()
     fun add(id:Int,group:Int,content:@Composable () -> Unit){settings.add(Setting(id,group,content))}
     fun toggle(id:Int,group:Int,value:Boolean,update:(Preferences,Boolean)->Preferences){add(id,group){Toggle(id,value){next->c.settings{update(it,next)}}}}
-    add(R.string.access,R.string.general){Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-        Text(stringResource(R.string.app_permissions),style=MaterialTheme.typography.titleMedium)
-        MediaAccessControls(c,requestAccess)
-    }}
+    add(R.string.access,R.string.general){MediaAccessControls(c,requestAccess)}
     add(R.string.source,R.string.general){Column{
         Choice(stringResource(R.string.source),p.rememberedSources,p.sourceVolume+":"+p.source,{it.substringAfter(':')}){value->c.settings{it.copy(sourceVolume=value.substringBefore(':'),source=value.substringAfter(':'))}}
         OutlinedButton(chooseDirectory){Text(stringResource(R.string.choose_source))}
@@ -114,7 +125,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     toggle(R.string.recursive,R.string.general,p.recursive){a,b->a.copy(recursive=b)}
     add(R.string.date_format,R.string.general){FormatChoice(c,true)}
     add(R.string.time_format,R.string.general){FormatChoice(c,false)}
-    add(R.string.language,R.string.general){LockedLanguage()}
+    add(R.string.language,R.string.general){LockedLanguage(showHeading=false)}
     add(R.string.theme,R.string.appearance){Choice(stringResource(R.string.theme),Theme.entries,p.theme,{stringResource(when(it){Theme.SYSTEM->R.string.system;Theme.LIGHT->R.string.light;Theme.AMOLED->R.string.amoled})}){c.settings{a->a.copy(theme=it)}}}
     add(R.string.accent,R.string.appearance){
         Column{Text(stringResource(R.string.accent));AccentPalette(c)}
@@ -125,7 +136,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     directions.forEach{(direction,id)->add(id,R.string.sorting){Choice(stringResource(id),Action.entries,p.bindings.getValue(direction),{stringResource(it.label())}){action->c.settings{a->a.copy(bindings=a.bindings+(direction to action))}}}}
     add(R.string.sensitivity,R.string.sorting){Choice(stringResource(R.string.sensitivity),Sensitivity.entries,p.sensitivity,{stringResource(when(it){Sensitivity.EASY->R.string.easy;Sensitivity.STANDARD->R.string.standard;Sensitivity.STRICT->R.string.strict})}){c.settings{a->a.copy(sensitivity=it)}}}
     add(R.string.mode,R.string.sorting){Choice(stringResource(R.string.mode),Mode.entries,p.mode,{stringResource(it.label())}){c.settings{a->a.copy(mode=it)}}}
-    add(R.string.batch_size,R.string.sorting){NumberField(R.string.batch_size,p.batchSize){value->c.settings{it.copy(batchSize=value)}}}
+    add(R.string.batch_size,R.string.sorting){Column(verticalArrangement=Arrangement.spacedBy(2.dp)){NumberField(R.string.batch_size,p.batchSize){value->c.settings{it.copy(batchSize=value)}};Text(stringResource(R.string.batch_helper),style=MaterialTheme.typography.bodySmall)}}
     add(R.string.shuffle_count,R.string.sorting){NumberField(R.string.shuffle_count,p.shuffleLimitCount,min=0){v->c.settings{it.copy(shuffleLimitCount=v)}}}
     add(R.string.shuffle_minutes,R.string.sorting){Column{NumberField(R.string.shuffle_minutes,p.shuffleLimitMinutes,min=0,max=1440){v->c.settings{it.copy(shuffleLimitMinutes=v)}};Text(stringResource(R.string.shuffle_helper),style=MaterialTheme.typography.bodySmall)}}
     add(R.string.asset_order,R.string.sorting){Choice(stringResource(R.string.asset_order),Order.entries,p.assetOrder,{stringResource(it.label())}){c.settings{a->a.copy(assetOrder=it)}}}
@@ -136,7 +147,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     toggle(R.string.hide_completed,R.string.sorting,p.hideCompleted){a,b->a.copy(hideCompleted=b)}
     toggle(R.string.action_buttons,R.string.sorting,p.actionButtons){a,b->a.copy(actionButtons=b)}
     toggle(R.string.swipe_action_labels,R.string.sorting,p.swipeActionLabels){a,b->a.copy(swipeActionLabels=b)}
-    add(R.string.haptics,R.string.sorting){Column{Toggle(R.string.haptics,p.haptics){v->c.settings{it.copy(haptics=v)}};Text(stringResource(R.string.haptics_helper),style=MaterialTheme.typography.bodySmall)}}
+    add(R.string.haptics,R.string.sorting){Toggle(R.string.haptics,p.haptics,R.string.haptics_helper){v->c.settings{it.copy(haptics=v)}}}
     toggle(R.string.confirm_individual_returns,R.string.sorting,p.confirmIndividualReturns){a,b->a.copy(confirmIndividualReturns=b)}
     toggle(R.string.show_progress,R.string.playback,p.progress){a,b->a.copy(progress=b)}
     toggle(R.string.show_date,R.string.playback,p.creationDate){a,b->a.copy(creationDate=b)}
@@ -145,17 +156,11 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     toggle(R.string.autoplay,R.string.playback,p.autoplay){a,b->a.copy(autoplay=b)}
     toggle(R.string.audio,R.string.playback,p.audio){a,b->a.copy(audio=b)}
     toggle(R.string.loop,R.string.playback,p.loop){a,b->a.copy(loop=b)}
-    add(R.string.always_scrubber,R.string.playback){Column{
-        Toggle(R.string.always_scrubber,p.alwaysScrubber){value->c.settings{it.copy(alwaysScrubber=value)}}
-        Text(stringResource(R.string.scrubber_explanation),style=MaterialTheme.typography.bodySmall)
-    }}
-    add(R.string.auto_advance,R.string.playback){Column{
-        Toggle(R.string.auto_advance,p.autoAdvance){value->c.settings{it.copy(autoAdvance=value)}}
-        Text(stringResource(R.string.auto_advance_explanation),style=MaterialTheme.typography.bodySmall)
-    }}
-    add(R.string.quick_albums,R.string.album_favorites){Column{Toggle(R.string.quick_albums,p.quickAlbums){v->c.settings{it.copy(quickAlbums=v)}};Text(stringResource(R.string.quick_albums_helper),style=MaterialTheme.typography.bodySmall)}}
+    add(R.string.always_scrubber,R.string.playback){Toggle(R.string.always_scrubber,p.alwaysScrubber,R.string.scrubber_explanation){value->c.settings{it.copy(alwaysScrubber=value)}}}
+    add(R.string.auto_advance,R.string.playback){Toggle(R.string.auto_advance,p.autoAdvance,R.string.auto_advance_explanation){value->c.settings{it.copy(autoAdvance=value)}}}
+    add(R.string.quick_albums,R.string.album_favorites){Toggle(R.string.quick_albums,p.quickAlbums,R.string.quick_albums_helper){v->c.settings{it.copy(quickAlbums=v)}}}
     toggle(R.string.system_favorites,R.string.album_favorites,p.systemFavorites){a,b->a.copy(systemFavorites=b)}
-    add(R.string.favorite_counts,R.string.album_favorites){Column{Toggle(R.string.favorite_counts,p.favoriteCounts){v->c.settings{it.copy(favoriteCounts=v)}};Text(stringResource(R.string.favorite_counts_helper),style=MaterialTheme.typography.bodySmall)}}
+    add(R.string.favorite_counts,R.string.album_favorites){Toggle(R.string.favorite_counts,p.favoriteCounts,R.string.favorite_counts_helper){v->c.settings{it.copy(favoriteCounts=v)}}}
     add(R.string.album_order,R.string.album_favorites){Choice(stringResource(R.string.album_order),AlbumOrder.entries,p.albumOrder,{stringResource(if(it==AlbumOrder.RECENT)R.string.recent else R.string.alphabetical)}){c.settings{a->a.copy(albumOrder=it)}}}
     toggle(R.string.achievement_display,R.string.achievements,p.achievements){a,b->a.copy(achievements=b)}
     toggle(R.string.achievement_animations,R.string.achievements,p.achievementAnimation){a,b->a.copy(achievementAnimation=b)}
@@ -177,18 +182,21 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     add(R.string.reset_sorting,R.string.general){OutlinedButton({confirmSorting=true}){Text(stringResource(R.string.reset_sorting))}}
     add(R.string.reset_settings,R.string.general){OutlinedButton({confirmReset=true}){Text(stringResource(R.string.reset_settings))}}
     add(R.string.about,R.string.about){Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp),modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){
-        Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
-            Image(androidx.compose.ui.res.painterResource(R.drawable.app_icon),stringResource(R.string.app_name),Modifier.size(72.dp))
-            Text(stringResource(R.string.app_name),style=MaterialTheme.typography.titleMedium)
+        Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp)){
+            // Decode full canonical bitmap without density pre-scaling or modifying its black margins.
+            val logo=remember(context.resources){android.graphics.BitmapFactory.decodeResource(context.resources,R.drawable.app_icon,android.graphics.BitmapFactory.Options().apply{inScaled=false}).asImageBitmap()}
+            Image(logo,stringResource(R.string.app_name),Modifier.size(96.dp),filterQuality=FilterQuality.High)
+            Text(stringResource(R.string.app_name),style=MaterialTheme.typography.titleMedium.copy(fontSize=22.sp,lineHeight=25.sp))
             Text(stringResource(R.string.version_label,io.github.lgg.swipemymedia.BuildConfig.VERSION_NAME),style=MaterialTheme.typography.bodySmall)
         }
-        Button({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/f_contact_bot")))}){Text(stringResource(R.string.send_feedback))}
-        OutlinedButton({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg/swipe-my-media")))}){Text(stringResource(R.string.star))}
+        val aboutButtonWidth=(190*maxOf(1f,LocalDensity.current.fontScale)).dp
+        Button({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/f_contact_bot")))},Modifier.width(aboutButtonWidth).heightIn(min=48.dp)){AppIcon(Mark.FEEDBACK,"",Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text(stringResource(R.string.send_feedback),fontSize=16.sp)}
+        OutlinedButton({context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg/swipe-my-media")))},Modifier.width(aboutButtonWidth).heightIn(min=48.dp)){AppIcon(Mark.STAR,"",Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text(stringResource(R.string.star),fontSize=16.sp)}
         Row(verticalAlignment=Alignment.CenterVertically){Text(stringResource(R.string.created_by_prefix)+" ");Text("lgg",modifier=Modifier.clickable(role=Role.Button){context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lgg")))}.padding(vertical=8.dp),textDecoration=TextDecoration.Underline,color=MaterialTheme.colorScheme.primary)}
     }}
-    val order=listOf(R.string.language,R.string.access,R.string.source,R.string.recursive,R.string.date_format,R.string.time_format,R.string.wizard,R.string.reset_gestures,R.string.reset_navigation,R.string.reset_sorting,R.string.reset_settings,R.string.theme,R.string.accent,R.string.bottom_nav,R.string.navigation,R.string.up,R.string.down,R.string.left,R.string.right,R.string.sensitivity,R.string.include_videos,R.string.include_screenshots,R.string.include_recordings,R.string.mode,R.string.batch_size,R.string.hide_completed,R.string.asset_order,R.string.catalog_order,R.string.shuffle_count,R.string.shuffle_minutes,R.string.action_buttons,R.string.swipe_action_labels,R.string.haptics,R.string.confirm_individual_returns,R.string.show_progress,R.string.show_date,R.string.show_size,R.string.show_filename,R.string.autoplay,R.string.audio,R.string.loop,R.string.always_scrubber,R.string.auto_advance,R.string.album_order,R.string.quick_albums,R.string.system_favorites,R.string.favorite_counts,R.string.achievement_display,R.string.achievement_animations,R.string.congratulations,R.string.story_offer,R.string.notification_intro,R.string.notification_enabled,R.string.notification_threshold,R.string.frequency,R.string.preferred_time,R.string.approximate,R.string.about)
-    val headings=mapOf(R.string.source to R.string.heading_media_library,R.string.date_format to R.string.heading_date_time,R.string.wizard to R.string.heading_setup,R.string.reset_gestures to R.string.heading_reset,R.string.theme to R.string.heading_theme_accent,R.string.bottom_nav to R.string.heading_navigation,R.string.up to R.string.heading_swipe_gestures,R.string.include_videos to R.string.heading_included_media,R.string.mode to R.string.heading_catalog_org,R.string.asset_order to R.string.heading_sort_order,R.string.shuffle_count to R.string.heading_shuffle,R.string.action_buttons to R.string.heading_feedback,R.string.show_progress to R.string.heading_media_info,R.string.autoplay to R.string.heading_video,R.string.auto_advance to R.string.heading_after_playback,R.string.album_order to R.string.heading_albums,R.string.system_favorites to R.string.heading_favorites,R.string.achievement_display to R.string.heading_display,R.string.congratulations to R.string.heading_celebrations,R.string.notification_enabled to R.string.heading_reminders,R.string.notification_threshold to R.string.heading_conditions,R.string.frequency to R.string.heading_schedule)
-    val sectionBySetting=mapOf(R.string.language to R.string.language,R.string.access to R.string.app_permissions,R.string.source to R.string.heading_media_library,R.string.recursive to R.string.heading_media_library,R.string.date_format to R.string.heading_date_time,R.string.time_format to R.string.heading_date_time,R.string.wizard to R.string.heading_setup,R.string.reset_gestures to R.string.heading_reset,R.string.reset_navigation to R.string.heading_reset,R.string.reset_sorting to R.string.heading_reset,R.string.reset_settings to R.string.heading_reset,R.string.theme to R.string.heading_theme_accent,R.string.accent to R.string.heading_theme_accent,R.string.bottom_nav to R.string.heading_navigation,R.string.navigation to R.string.heading_navigation,R.string.up to R.string.heading_swipe_gestures,R.string.down to R.string.heading_swipe_gestures,R.string.left to R.string.heading_swipe_gestures,R.string.right to R.string.heading_swipe_gestures,R.string.sensitivity to R.string.heading_swipe_gestures,R.string.include_videos to R.string.heading_included_media,R.string.include_screenshots to R.string.heading_included_media,R.string.include_recordings to R.string.heading_included_media,R.string.mode to R.string.heading_catalog_org,R.string.batch_size to R.string.heading_catalog_org,R.string.hide_completed to R.string.heading_catalog_org,R.string.asset_order to R.string.heading_sort_order,R.string.catalog_order to R.string.heading_sort_order,R.string.shuffle_count to R.string.heading_shuffle,R.string.shuffle_minutes to R.string.heading_shuffle,R.string.action_buttons to R.string.heading_feedback,R.string.swipe_action_labels to R.string.heading_feedback,R.string.haptics to R.string.heading_feedback,R.string.confirm_individual_returns to R.string.heading_feedback,R.string.show_progress to R.string.heading_media_info,R.string.show_date to R.string.heading_media_info,R.string.show_size to R.string.heading_media_info,R.string.show_filename to R.string.heading_media_info,R.string.autoplay to R.string.heading_video,R.string.audio to R.string.heading_video,R.string.loop to R.string.heading_video,R.string.always_scrubber to R.string.heading_video,R.string.auto_advance to R.string.heading_after_playback,R.string.album_order to R.string.heading_albums,R.string.quick_albums to R.string.heading_albums,R.string.system_favorites to R.string.heading_favorites,R.string.favorite_counts to R.string.heading_favorites,R.string.achievement_display to R.string.heading_display,R.string.achievement_animations to R.string.heading_display,R.string.congratulations to R.string.heading_celebrations,R.string.story_offer to R.string.heading_celebrations,R.string.notification_intro to R.string.notification_intro,R.string.notification_enabled to R.string.heading_reminders,R.string.notification_threshold to R.string.heading_conditions,R.string.frequency to R.string.heading_schedule,R.string.preferred_time to R.string.heading_schedule,R.string.approximate to R.string.heading_schedule)
+    val order=listOf(R.string.language,R.string.access,R.string.source,R.string.recursive,R.string.date_format,R.string.time_format,R.string.wizard,R.string.reset_gestures,R.string.reset_navigation,R.string.reset_sorting,R.string.reset_settings,R.string.theme,R.string.accent,R.string.bottom_nav,R.string.navigation,R.string.up,R.string.down,R.string.left,R.string.right,R.string.sensitivity,R.string.include_videos,R.string.include_screenshots,R.string.include_recordings,R.string.hide_completed,R.string.mode,R.string.batch_size,R.string.asset_order,R.string.catalog_order,R.string.shuffle_count,R.string.shuffle_minutes,R.string.action_buttons,R.string.swipe_action_labels,R.string.haptics,R.string.confirm_individual_returns,R.string.show_progress,R.string.show_date,R.string.show_size,R.string.show_filename,R.string.autoplay,R.string.audio,R.string.loop,R.string.always_scrubber,R.string.auto_advance,R.string.album_order,R.string.quick_albums,R.string.system_favorites,R.string.favorite_counts,R.string.achievement_display,R.string.achievement_animations,R.string.congratulations,R.string.story_offer,R.string.notification_intro,R.string.notification_enabled,R.string.notification_threshold,R.string.frequency,R.string.preferred_time,R.string.approximate,R.string.about)
+    val headings=mapOf(R.string.language to R.string.language,R.string.access to R.string.app_permissions,R.string.notification_intro to R.string.heading_background_checks,R.string.source to R.string.heading_media_library,R.string.date_format to R.string.heading_date_time,R.string.wizard to R.string.heading_setup,R.string.reset_gestures to R.string.heading_reset,R.string.theme to R.string.heading_theme_accent,R.string.bottom_nav to R.string.heading_navigation,R.string.up to R.string.heading_swipe_gestures,R.string.include_videos to R.string.heading_included_media,R.string.hide_completed to R.string.heading_catalog_org,R.string.asset_order to R.string.heading_sort_order,R.string.shuffle_count to R.string.heading_shuffle,R.string.action_buttons to R.string.heading_feedback,R.string.show_progress to R.string.heading_media_info,R.string.autoplay to R.string.heading_video,R.string.auto_advance to R.string.heading_after_playback,R.string.album_order to R.string.heading_albums,R.string.system_favorites to R.string.heading_favorites,R.string.achievement_display to R.string.heading_display,R.string.congratulations to R.string.heading_celebrations,R.string.notification_enabled to R.string.heading_reminders,R.string.notification_threshold to R.string.heading_conditions,R.string.frequency to R.string.heading_schedule)
+    val sectionBySetting=mapOf(R.string.language to R.string.language,R.string.access to R.string.app_permissions,R.string.source to R.string.heading_media_library,R.string.recursive to R.string.heading_media_library,R.string.date_format to R.string.heading_date_time,R.string.time_format to R.string.heading_date_time,R.string.wizard to R.string.heading_setup,R.string.reset_gestures to R.string.heading_reset,R.string.reset_navigation to R.string.heading_reset,R.string.reset_sorting to R.string.heading_reset,R.string.reset_settings to R.string.heading_reset,R.string.theme to R.string.heading_theme_accent,R.string.accent to R.string.heading_theme_accent,R.string.bottom_nav to R.string.heading_navigation,R.string.navigation to R.string.heading_navigation,R.string.up to R.string.heading_swipe_gestures,R.string.down to R.string.heading_swipe_gestures,R.string.left to R.string.heading_swipe_gestures,R.string.right to R.string.heading_swipe_gestures,R.string.sensitivity to R.string.heading_swipe_gestures,R.string.include_videos to R.string.heading_included_media,R.string.include_screenshots to R.string.heading_included_media,R.string.include_recordings to R.string.heading_included_media,R.string.mode to R.string.heading_catalog_org,R.string.batch_size to R.string.heading_catalog_org,R.string.hide_completed to R.string.heading_catalog_org,R.string.asset_order to R.string.heading_sort_order,R.string.catalog_order to R.string.heading_sort_order,R.string.shuffle_count to R.string.heading_shuffle,R.string.shuffle_minutes to R.string.heading_shuffle,R.string.action_buttons to R.string.heading_feedback,R.string.swipe_action_labels to R.string.heading_feedback,R.string.haptics to R.string.heading_feedback,R.string.confirm_individual_returns to R.string.heading_feedback,R.string.show_progress to R.string.heading_media_info,R.string.show_date to R.string.heading_media_info,R.string.show_size to R.string.heading_media_info,R.string.show_filename to R.string.heading_media_info,R.string.autoplay to R.string.heading_video,R.string.audio to R.string.heading_video,R.string.loop to R.string.heading_video,R.string.always_scrubber to R.string.heading_video,R.string.auto_advance to R.string.heading_after_playback,R.string.album_order to R.string.heading_albums,R.string.quick_albums to R.string.heading_albums,R.string.system_favorites to R.string.heading_favorites,R.string.favorite_counts to R.string.heading_favorites,R.string.achievement_display to R.string.heading_display,R.string.achievement_animations to R.string.heading_display,R.string.congratulations to R.string.heading_celebrations,R.string.story_offer to R.string.heading_celebrations,R.string.notification_intro to R.string.heading_background_checks,R.string.notification_enabled to R.string.heading_reminders,R.string.notification_threshold to R.string.heading_conditions,R.string.frequency to R.string.heading_schedule,R.string.preferred_time to R.string.heading_schedule,R.string.approximate to R.string.heading_schedule)
     settings.sortBy{order.indexOf(it.id).let{n->if(n<0)Int.MAX_VALUE else n}}
     LaunchedEffect(c.settingsSwipeTarget){if(c.settingsSwipeTarget){category=R.string.sorting;search="";target=R.string.up;scrollRequest++;c.settingsSwipeTarget=false}}
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp)
@@ -219,16 +227,29 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
         fun matches(row:Setting):Boolean{
             val entry=context.resources.getResourceEntryName(row.id)
             val res=context.resources.getIdentifier("keywords_"+entry,"string",context.packageName)
-            val keywords=if(res!=0)context.getString(res)else ""
+            val helper=when(row.id){
+                R.string.haptics->R.string.haptics_helper
+                R.string.always_scrubber->R.string.scrubber_explanation
+                R.string.auto_advance->R.string.auto_advance_explanation
+                R.string.quick_albums->R.string.quick_albums_helper
+                R.string.favorite_counts->R.string.favorite_counts_helper
+                R.string.batch_size->R.string.batch_helper
+                R.string.shuffle_minutes->R.string.shuffle_helper
+                else->null
+            }
+            val keywords=(if(res!=0)context.getString(res)else "")+" "+(helper?.let{context.getString(it)}?:"")
             fun normal(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").lowercase(java.util.Locale.getDefault())
             val haystack=normal(title(row)+" "+context.getString(row.id)+" "+context.getString(row.group)+" "+(sectionBySetting[row.id]?.let{context.getString(it)}?:"")+" "+keywords)
             return normal(search.trim()).split(Regex("\\s+")).all{haystack.contains(it)}
         }
         LaunchedEffect(scrollRequest){
             val id=target
-            val index=visible.indexOfFirst{it.id==id}
-            if(index>=0){listState.animateScrollToItem(index);delay(1800);if(target==id)target=null}
-            else listState.scrollToItem(0)
+            if(handledScroll!=scrollRequest){
+                val index=visible.indexOfFirst{it.id==id}
+                if(index>=0)listState.animateScrollToItem(index) else listState.scrollToItem(0)
+                handledScroll=scrollRequest
+            }
+            if(id!=null){delay(1800);if(target==id)target=null}
         }
         LazyColumn(state=listState,modifier=Modifier.fillMaxSize().onGloballyPositioned{viewport=it.boundsInRoot()},verticalArrangement=Arrangement.spacedBy(8.dp)){
             if(search.isNotBlank()){
@@ -238,7 +259,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                     TextButton({dismissSearch();category=row.group;target=row.id;search="";scrollRequest++}){Column{Text(title(row));Text(context.getString(row.group),style=MaterialTheme.typography.bodySmall)}}
                 }
             }else items(visible,key={it.id}){row->
-                Column{headings[row.id]?.let{Text(stringResource(it),style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=12.dp,bottom=4.dp))};Box(Modifier.fillMaxWidth().background(if(target==row.id)MaterialTheme.colorScheme.primary.copy(alpha=0.15f)else Color.Transparent)){row.item()}}
+                Column{headings[row.id]?.let{SettingsHeading(it)};Box(Modifier.fillMaxWidth().background(if(target==row.id)MaterialTheme.colorScheme.primary.copy(alpha=0.15f)else Color.Transparent)){row.item()}}
             }
         }
     }
@@ -253,10 +274,12 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     if(confirmReset)AlertDialog(onDismissRequest={confirmReset=false},text={Text(stringResource(R.string.settings_reset_prompt))},confirmButton={TextButton({c.settings{Preferences(onboarded=true)};confirmReset=false}){Text(stringResource(R.string.reset))}},dismissButton={TextButton({confirmReset=false}){Text(stringResource(R.string.cancel))}})
 }
 @OptIn(ExperimentalLayoutApi::class)
-@Composable fun Wizard(c:AppController,requestAccess:()->Unit,chooseDirectory:()->Unit,finish:()->Unit){
+@Composable fun Wizard(c:AppController,requestAccess:()->Unit,chooseDirectory:()->Unit,finish:()->Unit,close:()->Unit={}){
     var customize by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
     var step by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
     val p=c.prefs
+    fun back(){if(customize){if(step>0)step-- else customize=false}else if(p.onboarded)close()}
+    BackHandler(enabled=customize||p.onboarded){back()}
     val notificationPermission=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()){}
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp,vertical=16.dp),horizontalAlignment=Alignment.CenterHorizontally){
         if(!customize){
@@ -270,11 +293,12 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                 Text(stringResource(if(p.onboarded)R.string.welcome_keep else R.string.welcome_defaults),style=MaterialTheme.typography.bodySmall,textAlign=TextAlign.Center,modifier=Modifier.padding(bottom=18.dp))
                 OutlinedButton({customize=true},Modifier.fillMaxWidth()){Text(stringResource(R.string.customize))}
                 Text(stringResource(R.string.welcome_customize),style=MaterialTheme.typography.bodySmall,textAlign=TextAlign.Center)
+                if(p.onboarded)TextButton({back()}){Text(stringResource(R.string.back))}
             }
         }else{
             val labels=listOf(R.string.appearance,R.string.access,R.string.wizard_swipes,R.string.wizard_catalogs,R.string.album_favorites,R.string.playback,R.string.achievements,R.string.notifications)
             val descriptions=listOf(R.string.wizard_appearance_description,R.string.wizard_access_description,R.string.wizard_swipes_description,R.string.wizard_catalogs_description,R.string.wizard_albums_description,R.string.wizard_playback_description,R.string.wizard_achievements_description,R.string.wizard_notifications_description)
-            LinearProgressIndicator(progress={(step+1)/labels.size.toFloat()},modifier=Modifier.fillMaxWidth().padding(vertical=10.dp))
+            CleanProgress((step+1)/labels.size.toFloat(),Modifier.padding(vertical=10.dp))
             val scroll=key(step){rememberScrollState()}
             var viewport by remember{mutableStateOf(Rect.Zero)}
             Column(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned{viewport=it.boundsInRoot()}.verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -314,10 +338,8 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
                         Toggle(R.string.show_size,p.fileSize){c.settings{a->a.copy(fileSize=it)}}
                         Toggle(R.string.show_filename,p.filename){c.settings{a->a.copy(filename=it)}}
                         Toggle(R.string.autoplay,p.autoplay){c.settings{a->a.copy(autoplay=it)}};Toggle(R.string.audio,p.audio){c.settings{a->a.copy(audio=it)}}
-                        Toggle(R.string.loop,p.loop){c.settings{a->a.copy(loop=it)}};Toggle(R.string.always_scrubber,p.alwaysScrubber){c.settings{a->a.copy(alwaysScrubber=it)}}
-                        Text(stringResource(R.string.scrubber_explanation),style=MaterialTheme.typography.bodySmall)
-                        Toggle(R.string.auto_advance,p.autoAdvance){c.settings{a->a.copy(autoAdvance=it)}}
-                        Text(stringResource(R.string.auto_advance_explanation),style=MaterialTheme.typography.bodySmall)
+                        Toggle(R.string.loop,p.loop){c.settings{a->a.copy(loop=it)}};Toggle(R.string.always_scrubber,p.alwaysScrubber,R.string.scrubber_explanation){c.settings{a->a.copy(alwaysScrubber=it)}}
+                        Toggle(R.string.auto_advance,p.autoAdvance,R.string.auto_advance_explanation){c.settings{a->a.copy(autoAdvance=it)}}
                         Toggle(R.string.haptics,p.haptics){c.settings{a->a.copy(haptics=it)}}
                     }
                     6->{Toggle(R.string.achievement_display,p.achievements){c.settings{a->a.copy(achievements=it)}};Toggle(R.string.achievement_animations,p.achievementAnimation){c.settings{a->a.copy(achievementAnimation=it)}};Toggle(R.string.congratulations,p.congratulations){c.settings{a->a.copy(congratulations=it)}};if(c.storyOffers>0)Toggle(R.string.story_offer,p.stories){c.settings{a->a.copy(stories=it)}}}
@@ -326,7 +348,7 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
             }
             Spacer(Modifier.height(8.dp))
             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(4.dp)){
-                TextButton({if(step>0)step-- else customize=false}){Text(stringResource(R.string.back))}
+                TextButton({back()}){Text(stringResource(R.string.back))}
                 TextButton({if(step==7)finish()else step++}){Text(stringResource(R.string.skip))}
                 Button({if(step==7)finish()else step++}){Text(stringResource(if(step==7)R.string.finish_setup else R.string.continue_label))}
             }
@@ -334,9 +356,9 @@ private data class Setting(val id:Int,val group:Int,val item:@Composable ()->Uni
     }
 }
 
-@Composable private fun LockedLanguage(){
+@Composable private fun LockedLanguage(showHeading:Boolean=true){
     Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
-        Text(stringResource(R.string.language),style=MaterialTheme.typography.bodyMedium)
+        if(showHeading)Text(stringResource(R.string.language),style=MaterialTheme.typography.bodyMedium)
         val locked=stringResource(R.string.language_locked)
         OutlinedButton(onClick={},enabled=false,modifier=Modifier.semantics{contentDescription=locked},
             colors=ButtonDefaults.outlinedButtonColors(disabledContentColor=MaterialTheme.colorScheme.onSurfaceVariant)){
