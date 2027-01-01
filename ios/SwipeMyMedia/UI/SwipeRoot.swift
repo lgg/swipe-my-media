@@ -379,6 +379,9 @@ struct PhotoThumbnail:View{
     @State private var videoRequest:PHImageRequestID?
     @State private var fallbackStarted=false
     @State private var isVideo=false
+    private var requestIdentity:AssetRevisionIdentity{
+        AssetRevisionIdentity(id:id,revision:revision,indexGeneration:indexGeneration)
+    }
     var body:some View{
         GeometryReader{geo in
             ZStack{
@@ -387,7 +390,7 @@ struct PhotoThumbnail:View{
                 else if isVideo{Image(systemName:"video").font(.title2).foregroundStyle(.secondary).accessibilityLabel(L("preview"))}
                 else{AppIcon(mark:.empty,label:L("preview"))}
             }
-        }.clipped().contentShape(Rectangle()).allowsHitTesting(false).task(id:id+":"+String(revision ?? 0)+":"+String(indexGeneration)){
+        }.clipped().contentShape(Rectangle()).allowsHitTesting(false).task(id:requestIdentity){
             requestToken=UUID();let token=requestToken
             if let request{library.imageManager.cancelImageRequest(request)}
             if let videoRequest{library.imageManager.cancelImageRequest(videoRequest)}
@@ -763,9 +766,37 @@ struct FullscreenPreview:View{
     let row:AssetRow
     @ObservedObject var model:AppModel
     @Environment(\.dismiss) var dismiss
-    var body:some View{VStack{HStack{IconButton(mark:.back,label:L("back")){dismiss()};Spacer();Text(row.name.isEmpty ? L("unknown_filename"):row.name).font(.caption).lineLimit(1).accessibilityIdentifier("preview.asset."+row.id);Spacer()};if let actual=model.rows.first(where:{$0.id==row.id && $0.present}),model.access{if model.preferences.creationDate{Text(actual.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date")).font(.caption)}
-            if model.preferences.fileSize{Text(byteText(actual.bytes)).font(.caption)}
-            FullPhoto(row:actual,model:model).id(actual.id+":"+String(actual.revised ?? 0)+":"+String(actual.indexGeneration)).task{await model.resolveSize(actual)}}else{Text(L("error_access"));Spacer()}}.padding(10)}
+    private var actual:AssetRow?{
+        guard model.access,let current=model.indexedRow(row.id),current.present,!current.confirmedTrash else{return nil}
+        return current
+    }
+    var body:some View{
+        VStack{
+            header
+            if let actual{media(actual)}
+            else{Text(L("error_access"));Spacer()}
+        }.padding(10)
+    }
+    private var header:some View{
+        let name=actual?.name ?? row.name
+        return HStack{
+            IconButton(mark:.back,label:L("back")){dismiss()}
+            Spacer()
+            Text(name.isEmpty ? L("unknown_filename"):name)
+                .font(.caption).lineLimit(1).accessibilityIdentifier("preview.asset."+row.id)
+            Spacer()
+        }
+    }
+    @ViewBuilder private func media(_ actual:AssetRow)->some View{
+        if model.preferences.creationDate{
+            let date=actual.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date")
+            Text(date).font(.caption)
+        }
+        if model.preferences.fileSize{Text(byteText(actual.bytes)).font(.caption)}
+        FullPhoto(row:actual,model:model)
+            .id(AssetRevisionIdentity(actual))
+            .task(id:AssetRevisionIdentity(actual)){await model.resolveSize(actual)}
+    }
 }
 func queueSize(_ rows:[AssetRow])->String{
     let known=rows.compactMap(\.bytes)
@@ -785,23 +816,36 @@ struct ReviewCard:View{
     var mode:ReviewMode = .detailed
     private var name:String{row.name.isEmpty ? L("unknown_filename"):row.name}
     private var date:String{row.created.map{dateTimeText(Date(timeIntervalSince1970:Double($0)/1000),preferences:model.preferences)} ?? L("unknown_date")}
+    private var isVideo:Bool{row.kind==MediaKind.video.rawValue || row.kind==MediaKind.screenRecording.rawValue}
+    private var durationLabel:String?{
+        guard let seconds=row.duration,seconds.isFinite,seconds>0,seconds<Double(Int.max) else{return nil}
+        let whole=Int(seconds)
+        return String(format:"%d:%02d",whole/60,whole%60)
+    }
+    @ViewBuilder private var videoOverlay:some View{
+        if isVideo{
+            HStack(spacing:4){
+                Image(systemName:"play.fill")
+                if let durationLabel{Text(durationLabel).font(.caption2.monospacedDigit())}
+            }.foregroundStyle(Color.white)
+                .padding(5).background(Color.black.opacity(0.65),in:Capsule()).padding(4)
+        }
+    }
     private var previewButton:some View{
         Button(action:preview){
             PhotoThumbnail(id:row.id,library:model.photos,revision:row.revised,indexGeneration:row.indexGeneration)
-                .overlay(alignment:.bottomTrailing){
-                    if row.kind==MediaKind.video.rawValue || row.kind==MediaKind.screenRecording.rawValue{
-                        HStack(spacing:4){Image(systemName:"play.fill");if let seconds=row.duration,seconds.isFinite,seconds>0{Text(String(format:"%d:%02d",Int(seconds)/60,Int(seconds)%60)).font(.caption2.monospacedDigit())}}.foregroundStyle(.white).padding(5).background(.black.opacity(0.65),in:Capsule()).padding(4)
-                    }
-                }.clipped().clipShape(RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
+                .overlay(alignment:.bottomTrailing){videoOverlay}
+                .clipped().clipShape(RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!row.present).accessibilityLabel(L("preview")+" "+name).accessibilityIdentifier("review.preview."+row.id)
     }
     private var filename:some View{
         Text(name).font(.caption).lineLimit(mode == .detailed ? nil:1).truncationMode(.middle).accessibilityLabel(name)
     }
     private var compactMetadata:some View{
-        ViewThatFits(in:.horizontal){
-            Text(byteText(row.bytes)+" · "+date).font(.caption2).fixedSize(horizontal:true,vertical:false)
-            Text(byteText(row.bytes)+" · "+date).font(.caption2).fixedSize(horizontal:false,vertical:true)
+        let label=byteText(row.bytes)+" · "+date
+        return ViewThatFits(in:.horizontal){
+            Text(label).font(.caption2).fixedSize(horizontal:true,vertical:false)
+            Text(label).font(.caption2).fixedSize(horizontal:false,vertical:true)
         }.foregroundStyle(.secondary)
     }
     @ViewBuilder private var resetButton:some View{
@@ -809,44 +853,77 @@ struct ReviewCard:View{
     }
     private var checkbox:some View{
         Button(action:toggle){
-            Image(systemName:selected ? "checkmark.square.fill":"square").font(.title3).foregroundStyle(selected ? Color.accentColor:.secondary).frame(width:44,height:44).contentShape(Rectangle())
+            Image(systemName:selected ? "checkmark.square.fill":"square").font(.title3).foregroundStyle(selected ? Color.accentColor:Color.secondary).frame(width:44,height:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(L("mark_selected")+" "+name).accessibilityIdentifier("review.select."+row.id).accessibilityAddTraits(selected ? .isSelected:[]).disabled(model.busy || !selectable)
     }
+    @ViewBuilder private var limitedNotice:some View{
+        if !row.present{Text(L("limited")).font(.caption2)}
+    }
+    @ViewBuilder private var recommendationBadge:some View{
+        if let recommended{
+            HStack(spacing:4){
+                if recommended{Image(systemName:"bookmark")}
+                Text(L(recommended ? "suggested_keep":"extra_copy"))
+            }.font(.caption2).multilineTextAlignment(.center)
+                .frame(maxWidth:.infinity,minHeight:36)
+                .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
+        }
+    }
+    private var detailMetadata:some View{
+        let sizeLabel=byteText(row.bytes)
+        let dateLabel=date
+        let alignment:Alignment=returnAction==nil ? .leading:.center
+        return ViewThatFits(in:.horizontal){
+            HStack(spacing:4){chip(sizeLabel);chip(dateLabel)}
+            VStack(spacing:2){chip(sizeLabel);chip(dateLabel)}
+        }.frame(maxWidth:.infinity,alignment:alignment)
+    }
+    private var detailedControls:some View{
+        HStack(spacing:4){
+            resetButton
+            detailMetadata
+            checkbox
+        }.padding(.bottom,-8)
+    }
+    private var gridControls:some View{
+        HStack{resetButton;Spacer();checkbox}
+    }
+    private var listContent:some View{
+        HStack(spacing:6){
+            previewButton.frame(width:60,height:60).contentShape(Rectangle())
+            VStack(alignment:.leading,spacing:2){
+                filename
+                compactMetadata
+                limitedNotice
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            resetButton
+            checkbox
+        }
+    }
+    private var tileContent:some View{
+        VStack(spacing:4){
+            previewButton.aspectRatio(1.4,contentMode:.fit).contentShape(Rectangle())
+            filename.frame(maxWidth:.infinity)
+            recommendationBadge
+            if mode == .grid{
+                compactMetadata
+                gridControls
+            }else{detailedControls}
+            limitedNotice
+        }
+    }
+    @ViewBuilder private var cardContent:some View{
+        if mode == .list{listContent}
+        else{tileContent}
+    }
+    // Keep independently type-checked view-builder expressions for the shared
+    // review layouts; no type erasure or expanded compiler timeout is needed.
     var body:some View{
-        Group{
-            if mode == .list{
-                HStack(spacing:6){
-                    previewButton.frame(width:60,height:60).contentShape(Rectangle())
-                    VStack(alignment:.leading,spacing:2){filename;compactMetadata;if !row.present{Text(L("limited")).font(.caption2)}}.frame(maxWidth:.infinity,alignment:.leading)
-                    resetButton;checkbox
-                }
-            }else{
-                VStack(spacing:4){
-                    previewButton.aspectRatio(1.4,contentMode:.fit).contentShape(Rectangle())
-                    filename.frame(maxWidth:.infinity)
-                    if let recommended{
-                        HStack(spacing:4){if recommended{Image(systemName:"bookmark")};Text(L(recommended ? "suggested_keep":"extra_copy"))}
-                            .font(.caption2).multilineTextAlignment(.center).frame(maxWidth:.infinity,minHeight:36).background(.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
-                    }
-                    if mode == .grid{
-                        compactMetadata
-                        HStack{resetButton;Spacer();checkbox}
-                    }else{
-                        HStack(spacing:4){
-                            resetButton
-                            ViewThatFits(in:.horizontal){
-                                HStack(spacing:4){chip(byteText(row.bytes));chip(date)}
-                                VStack(spacing:2){chip(byteText(row.bytes));chip(date)}
-                            }.frame(maxWidth:.infinity,alignment:returnAction==nil ? .leading:.center)
-                            checkbox
-                        }.padding(.bottom,-8)
-                    }
-                    if !row.present{Text(L("limited")).font(.caption2)}
-                }
-            }
-        }.padding(8).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:12))
-            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected ? Color.accentColor:.clear,lineWidth:2).allowsHitTesting(false))
-            .task(id:row.id+":"+String(row.revised ?? 0)+":"+String(row.indexGeneration)){await model.resolveSize(row)}
+        cardContent
+            .padding(8)
+            .background(Color.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected ? Color.accentColor:Color.clear,lineWidth:2).allowsHitTesting(false))
+            .task(id:AssetRevisionIdentity(row)){await model.resolveSize(row)}
     }
     private func chip(_ value:String)->some View{Text(value).font(.caption2).multilineTextAlignment(.center).padding(4).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:6))}
 }
@@ -854,7 +931,11 @@ struct SelectionFooter:View{
     let rows:[AssetRow]
     let clear:()->Void
     var body:some View{
-        HStack{Text(String(format:L("selected_summary"),rows.count,queueSize(rows))).font(.caption);Spacer();Button(L("clear_selection"),action:clear).disabled(rows.isEmpty).frame(minHeight:44)}
+        HStack{
+            Text(String(format:L("selected_summary"),rows.count,queueSize(rows))).font(.caption).accessibilityIdentifier("review.selection.summary")
+            Spacer()
+            Button(L("clear_selection"),action:clear).disabled(rows.isEmpty).frame(minHeight:44)
+        }
     }
 }
 struct TrashView:View{
@@ -916,38 +997,68 @@ struct MediaReview:View{
         if mode == .list || typeSize.isAccessibilitySize{return [GridItem(.flexible())]}
         return [GridItem(.adaptive(minimum:mode == .grid ? 146:245),spacing:8)]
     }
+    @ViewBuilder private var queueSummary:some View{
+        if catalog==nil{
+            let photos=rows.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
+            AlignedMetrics(values:[photos.formatted(),(rows.count-photos).formatted(),queueSize(rows)],labels:[L("photos"),L("videos"),L("total_size")],compact:true)
+        }
+    }
+    private func reviewCard(_ row:AssetRow)->some View{
+        ReviewCard(row:row,model:model,selected:selected.contains(row.id),
+            toggle:{selected=ReviewSelection.toggle(row.id,in:selected)},preview:{preview=row},
+            returnAction:{requestIndividual(row)},mode:mode)
+    }
+    private func reviewGroup(_ name:String,_ items:[AssetRow])->some View{
+        VStack(spacing:8){
+            if grouped{
+                Text(name).font(.system(size:monthHeadingSize,weight:.semibold))
+                    .frame(maxWidth:.infinity).accessibilityAddTraits(.isHeader)
+            }
+            LazyVGrid(columns:columns,spacing:8){
+                ForEach(items){row in reviewCard(row)}
+            }
+        }
+    }
+    private var reviewScroll:some View{
+        ScrollView{
+            LazyVStack(spacing:16){
+                ForEach(visible,id:\.0){name,items in reviewGroup(name,items)}
+            }.padding(.top,8).padding(.bottom,8)
+        }
+    }
+    private var returnSelectionButton:some View{
+        Button{prompt=ReviewPrompt(kind:.selected,rows:selection,hidden:hidden)}label:{
+            Text(catalog==nil ? returnLabel:L("reset_selected_sorting")).frame(maxWidth:.infinity,minHeight:44)
+        }.buttonStyle(.bordered).disabled(model.busy||selection.isEmpty)
+    }
+    @ViewBuilder private var finalActionButton:some View{
+        if catalog==nil{
+            Button{model.trash(selection)}label:{
+                Text(trashLabel).foregroundStyle(Color.white).frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(.borderedProminent).tint(.red).disabled(model.busy||selection.isEmpty||selection.contains{!$0.present})
+        }else{
+            Button{prompt=ReviewPrompt(kind:.all,rows:catalogRows,hidden:0)}label:{
+                Text(L("reset_sorting")).frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(.bordered).disabled(model.busy)
+        }
+    }
+    @ViewBuilder private var reviewContent:some View{
+        if rows.isEmpty{
+            Text(L(catalog==nil ? "no_pending":"no_media")).frame(maxWidth:.infinity).padding(.top,16)
+            Spacer()
+        }else{
+            controls
+            reviewScroll
+            SelectionFooter(rows:selection){selected.removeAll()}
+            if hidden>0{Text(String(format:L("hidden_selection"),hidden)).font(.caption).frame(maxWidth:.infinity,alignment:.leading)}
+            returnSelectionButton
+            finalActionButton
+        }
+    }
     var body:some View{
         VStack(spacing:8){
-            if catalog==nil{
-                let photos=rows.filter{$0.kind==MediaKind.photo.rawValue||$0.kind==MediaKind.screenshot.rawValue}.count
-                AlignedMetrics(values:[photos.formatted(),(rows.count-photos).formatted(),queueSize(rows)],labels:[L("photos"),L("videos"),L("total_size")],compact:true)
-            }
-            if rows.isEmpty{Text(L(catalog==nil ? "no_pending":"no_media")).frame(maxWidth:.infinity).padding(.top,16);Spacer()}
-            else{
-                controls
-                ScrollView{
-                    LazyVStack(spacing:16){
-                        ForEach(visible,id:\.0){name,items in
-                            VStack(spacing:8){
-                                if grouped{Text(name).font(.system(size:monthHeadingSize,weight:.semibold)).frame(maxWidth:.infinity).accessibilityAddTraits(.isHeader)}
-                                LazyVGrid(columns:columns,spacing:8){
-                                    ForEach(items){row in
-                                        ReviewCard(row:row,model:model,selected:selected.contains(row.id),toggle:{selected=ReviewSelection.toggle(row.id,in:selected)},preview:{preview=row},returnAction:{requestIndividual(row)},mode:mode)
-                                    }
-                                }
-                            }
-                        }
-                    }.padding(.top,8).padding(.bottom,8)
-                }
-                SelectionFooter(rows:selection){selected.removeAll()}
-                if hidden>0{Text(String(format:L("hidden_selection"),hidden)).font(.caption).frame(maxWidth:.infinity,alignment:.leading)}
-                Button{prompt=ReviewPrompt(kind:.selected,rows:selection,hidden:hidden)}label:{Text(catalog==nil ? returnLabel:L("reset_selected_sorting")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.bordered).disabled(model.busy||selection.isEmpty)
-                if catalog==nil{
-                    Button{model.trash(selection)}label:{Text(trashLabel).foregroundStyle(.white).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.borderedProminent).tint(.red).disabled(model.busy||selection.isEmpty||selection.contains{!$0.present})
-                }else{
-                    Button{prompt=ReviewPrompt(kind:.all,rows:catalogRows,hidden:0)}label:{Text(L("reset_sorting")).frame(maxWidth:.infinity,minHeight:44)}.buttonStyle(.bordered).disabled(model.busy)
-                }
-            }
+            queueSummary
+            reviewContent
         }.padding(.horizontal,16).padding(.bottom,8)
         .onChange(of:rows.map(\.id)){ids in selected.formIntersection(ids)}
         .onChange(of:groups.map(\.0)){periods in if let selectedPeriod,!periods.contains(selectedPeriod){self.selectedPeriod=nil}}

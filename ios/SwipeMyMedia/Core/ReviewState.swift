@@ -12,6 +12,18 @@ struct CardIdentity: Hashable {
     let session:UUID
     var indexGeneration:Int64=0
 }
+// Unlike a string with a nil-revision fallback, this preserves the complete
+// indexed identity of the asset driving a thumbnail or preview request.
+struct AssetRevisionIdentity:Hashable {
+    let id:String
+    let revision:Int64?
+    let indexGeneration:Int64
+}
+extension AssetRevisionIdentity {
+    init(_ row:AssetRow){
+        self.init(id:row.id,revision:row.revised,indexGeneration:row.indexGeneration)
+    }
+}
 enum SwipeRouting {
     static func direction(x:Double,y:Double)->Direction {
         abs(x)>=abs(y) ? (x>0 ? .right:.left) : (y>0 ? .down:.up)

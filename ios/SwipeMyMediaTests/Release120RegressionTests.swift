@@ -24,6 +24,22 @@ final class Release120RegressionTests:XCTestCase {
         XCTAssertNotEqual(card,CardIdentity(id:"a",revision:1,session:UUID()))
     }
 
+    func testMediaRequestIdentityDistinguishesAssetsAndActualIndexChanges(){
+        var original=row(1)
+        original.revised=nil
+        let identity=AssetRevisionIdentity(original)
+        var metadata=original
+        metadata.bytes=1024
+        metadata.decision=Decision.kept.rawValue
+        XCTAssertEqual(identity,AssetRevisionIdentity(metadata))
+        var changed=original;changed.revised=0
+        XCTAssertNotEqual(identity,AssetRevisionIdentity(changed))
+        changed=original;changed.indexGeneration+=1
+        XCTAssertNotEqual(identity,AssetRevisionIdentity(changed))
+        changed=original;changed.id="asset-2"
+        XCTAssertNotEqual(identity,AssetRevisionIdentity(changed))
+    }
+
     func testAcceptedDecisionsRejectStaleRevisionAndDuplicateKeep()async throws{
         let db=try LibraryDatabase(path:":memory:")
         let a=row(1),b=row(2),c=row(3)

@@ -55,6 +55,38 @@ final class ReviewInteractionTests:XCTestCase {
         app.buttons["Back"].tap()
         XCTAssertTrue(select.exists)
     }
+    func testDetailedReviewKeepsSelectionOnPreviewReturnAndModeChange(){
+        let app=launch()
+        // The isolated fixture starts in Detailed mode. Small scroll steps avoid
+        // skipping a tall card on a smaller simulator.
+        XCTAssertTrue(app.buttons["review.mode"].waitForExistence(timeout:5))
+        let scroll=app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout:5))
+        func reveal(_ element:XCUIElement){
+            for _ in 0..<8 where !element.isHittable{
+                scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.75))
+                    .press(forDuration:0.05,thenDragTo:scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.35)))
+            }
+        }
+        let select=app.buttons["review.select.fixture-9"]
+        reveal(select)
+        XCTAssertTrue(select.waitForExistence(timeout:5))
+        XCTAssertTrue(select.isHittable);select.tap()
+        XCTAssertFalse(app.staticTexts["preview.asset.fixture-9"].exists)
+        let summary=app.staticTexts["review.selection.summary"]
+        let oneSelected=NSPredicate(format:"label BEGINSWITH %@", "1 selected /")
+        expectation(for:oneSelected,evaluatedWith:summary);waitForExpectations(timeout:5)
+        let preview=app.buttons["review.preview.fixture-8"]
+        reveal(preview)
+        XCTAssertTrue(preview.waitForExistence(timeout:5))
+        XCTAssertTrue(preview.isHittable);preview.tap()
+        XCTAssertTrue(app.staticTexts["preview.asset.fixture-8"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.staticTexts["preview.asset.fixture-9"].exists)
+        app.buttons["Back"].tap()
+        expectation(for:oneSelected,evaluatedWith:summary);waitForExpectations(timeout:5)
+        setMode("List",app:app)
+        expectation(for:oneSelected,evaluatedWith:summary);waitForExpectations(timeout:5)
+    }
     func testGuideContextReturnsToGuide(){
         let app=launch()
         app.buttons["Guide"].tap()
